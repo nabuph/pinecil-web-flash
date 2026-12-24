@@ -1,7 +1,7 @@
 "use client";
 
 import { CheckCircle2, ChevronDown, Trash2, XCircle } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useRef } from "react";
 import type { FlashPhase } from "@/lib/types";
 
 export type LogLine = { time: string; level: "INFO" | "WARN" | "ERROR" | "OK"; message: string };
@@ -44,6 +44,7 @@ export function ActivityLog({
   const pulseOnly = Boolean(pulse) && activityState === "active" && phase !== "validate" && phase !== "flash" && phase !== "verify";
   const showProgressFill = !pulseOnly && (isIndeterminate || progress > 0 || activityState !== "active");
   const logListRef = useRef<HTMLDivElement>(null);
+  const logId = useId();
 
   useEffect(() => {
     if (open && logListRef.current) {
@@ -54,13 +55,17 @@ export function ActivityLog({
   return (
     <div className="activity-panel">
       <div className="activity-bar">
-        <button className="activity-bar-main" onClick={() => onOpenChange(!open)} type="button">
-          <span className="activity-bar-toggle" data-open={open ? "true" : "false"}>
-            <ChevronDown size={12} />
-            Activity
-          </span>
+        <div className="activity-bar-main">
+          <button className="activity-toggle" aria-expanded={open} aria-controls={logId}
+            aria-label={`Activity ${phaseLabels[phase]}`} onClick={() => onOpenChange(!open)} type="button">
+            <span className="activity-bar-toggle" data-open={open ? "true" : "false"}>
+              <ChevronDown size={12} />
+              Activity
+            </span>
+          </button>
 
-          <div className="activity-progress-wrap">
+          <div className="activity-progress-wrap" role="progressbar" aria-label={phaseLabels[phase]}
+            aria-valuemin={0} aria-valuemax={100} aria-valuenow={isIndeterminate ? undefined : Math.min(100, Math.max(0, progress))}>
             <div className="activity-progress-track" data-pulse={isLongRunning ? "true" : "false"}>
               {showProgressFill ? (
                 <div
@@ -76,12 +81,12 @@ export function ActivityLog({
             ) : null}
           </div>
 
-          <span className="activity-phase" data-state={activityState}>
+          <span className="activity-phase" data-state={activityState} role="status">
             {activityState === "success" ? <CheckCircle2 size={13} /> : null}
             {activityState === "fail" ? <XCircle size={13} /> : null}
             {phaseLabels[phase]}
           </span>
-        </button>
+        </div>
 
         <div className="activity-bar-right">
           {open ? (
@@ -97,7 +102,7 @@ export function ActivityLog({
         </div>
       </div>
 
-      <div className="activity-expanded" aria-hidden={!open} data-open={open ? "true" : "false"}>
+      <div className="activity-expanded" id={logId} aria-hidden={!open} data-open={open ? "true" : "false"}>
         <div className="activity-expanded-inner">
           <div className="log-list" aria-live="polite" ref={logListRef}>
             {logs.map((line, index) => (

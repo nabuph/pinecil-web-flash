@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { AlertTriangle, Bluetooth, Check, CircleHelp, Clock3, Gauge, Monitor, Save, Thermometer, Zap, type LucideIcon } from "lucide-react";
 import { GroupedPanel } from "@/components/shared";
+import { bleSettingError } from "@/lib/ble/settings";
 import type { BleSettingDraft, BleSnapshot } from "@/lib/types";
 
 type TelemetrySample = {
@@ -518,7 +519,6 @@ function SecondaryTelemetry({
                 {(["C", "F"] as const).map((unit) => (
                   <button
                     aria-checked={tempUnit === unit}
-                    aria-pressed={tempUnit === unit}
                     className="segmented-option"
                     key={unit}
                     onClick={() => onTempUnitChange(unit)}
@@ -589,57 +589,111 @@ function SettingControl({
   snapshot?: BleSnapshot;
 }) {
   const writable = Boolean(snapshot && !snapshot.readOnly && setting.writable && !busy);
-  const segmented = setting.options && setting.options.length > 0;
+  const segmented = setting.options && setting.options.length > 0 && setting.options.length <= 3;
+
+  if (setting.readError || setting.value === undefined) {
+    return <span className="setting-unavailable" title={setting.readError}>Unavailable</span>;
+  }
 
   if (segmented) {
     return (
       <div className="segmented" role="radiogroup" aria-label={setting.name}>
         {setting.options!.map((option) => (
-          <button
-            aria-checked={setting.draftValue === option.value}
-            aria-pressed={setting.draftValue === option.value}
+          <label
             className="segmented-option"
-            disabled={!writable}
+            data-selected={setting.draftValue === option.value}
+            data-disabled={!writable}
             key={option.value}
-            onClick={() => onDraftChange(setting, option.value)}
-            role="radio"
-            type="button"
           >
+            <input type="radio" name={`ble-setting-${setting.id}`} value={option.value}
+              checked={setting.draftValue === option.value} disabled={!writable}
+              onChange={() => onDraftChange(setting, option.value)} />
             {option.label}
-          </button>
+          </label>
         ))}
       </div>
     );
   }
 
-  return (
-    <span className="setting-number">
-      <input
-        className="input"
+  if (setting.options?.length) {
+    return (
+      <select
+        aria-labelledby={`setting-label-${setting.id}`}
+        aria-describedby={`setting-help-${setting.id}`}
+        className="select setting-select"
         disabled={!writable}
-        max={setting.max}
-        min={setting.min}
         onChange={(e) => onDraftChange(setting, Number(e.target.value))}
-        type="number"
         value={setting.draftValue}
-      />
-      {setting.unit ? <span className="setting-unit">{setting.unit}</span> : null}
+      >
+        {setting.options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+      </select>
+    );
+  }
+
+  return <NumberSetting onChange={(value) => onDraftChange(setting, value)} setting={setting} writable={writable} />;
+}
+
+// Only usable values ever become a staged change. Digits that would go over the
+// maximum are refused rather than rounded to it, so a slip such as 3200 cannot
+// stage full heat, and an unfinished entry falls back to the last staged value.
+function NumberSetting({ onChange, setting, writable }: {
+  onChange(value: number): void;
+  setting: BleSettingDraft;
+  writable: boolean;
+}) {
+  const { max = 0xffff, min = 0, unit } = setting;
+  // Digits typed for one unit are dropped as soon as the unit changes.
+  const [entry, setEntry] = useState<{ text?: string; refused?: boolean; unit?: string }>({});
+  const { text: typed, refused = false } = entry.unit === unit ? entry : {};
+  const value = typed === undefined ? setting.draftValue : typed === "" ? undefined : Number(typed);
+  const invalid = refused || Boolean(bleSettingError(setting, value));
+  const rangeId = `setting-range-${setting.id}`;
+
+  return (
+    <span className="setting-number-field">
+      <span className="setting-number">
+        <input
+          className="input"
+          aria-labelledby={`setting-label-${setting.id}`}
+          aria-describedby={`${rangeId} setting-help-${setting.id}`}
+          aria-invalid={invalid}
+          disabled={!writable}
+          inputMode="numeric"
+          max={max}
+          min={min}
+          onBlur={() => setEntry({})}
+          onChange={(e) => {
+            const text = e.target.value;
+            const next = Number(text);
+            if (text !== "" && (!/^\d+$/.test(text) || next > max)) { setEntry({ text: typed, refused: true, unit }); return; }
+            setEntry({ text, unit });
+            if (text !== "" && next >= min) onChange(next);
+          }}
+          type="number"
+          step={1}
+          value={typed ?? setting.draftValue ?? ""}
+        />
+        {unit ? <span className="setting-unit">{unit}</span> : null}
+      </span>
+      <span className="setting-range" data-invalid={invalid} id={rangeId}>{min}–{max}{unit ? ` ${unit}` : ""}</span>
     </span>
   );
 }
 
 export function BlePanel({
   snapshot,
+  telemetryStatus,
   telemetryHistory
 }: {
   snapshot?: BleSnapshot;
+  telemetryStatus?: { stale: boolean; retrying: boolean; ageSeconds?: number; lastUpdated?: number };
   telemetryHistory: TelemetrySample[];
 }) {
   const appliedTempUnit = snapshot?.settings.find((setting) => setting.id === 15)?.value === 1 ? "F" : "C";
-  const [tempUnit, setTempUnit] = useState<TempUnit>(appliedTempUnit);
-  useEffect(() => {
-    setTempUnit(appliedTempUnit);
-  }, [appliedTempUnit]);
+  // A unit picked here lasts until the iron's own unit changes.
+  const [picked, setPicked] = useState<{ unit: TempUnit; applied: TempUnit }>();
+  const tempUnit = picked?.applied === appliedTempUnit ? picked.unit : appliedTempUnit;
+  const setTempUnit = (unit: TempUnit) => setPicked({ unit, applied: appliedTempUnit });
 
   const chartTelemetryItems = useMemo(() => makeChartTelemetryItems(tempUnit), [tempUnit]);
   const secondaryTelemetryGroups = useMemo(() => makeSecondaryTelemetryGroups(tempUnit), [tempUnit]);
@@ -661,6 +715,10 @@ export function BlePanel({
         </div>
       ) : null}
 
+      {telemetryStatus ? <p className="telemetry-status" data-stale={telemetryStatus.stale} role="status">
+        {telemetryStatus.lastUpdated === undefined ? "Waiting for the first reading…" : `${telemetryStatus.stale ? "Readings are stale" : "Live readings"} · Updated ${telemetryStatus.ageSeconds ?? 0}s ago`}
+        {telemetryStatus.retrying ? " · Retrying automatically" : ""}
+      </p> : null}
       <SecondaryTelemetry
         chartItemsByKey={chartItemsByKey}
         groups={secondaryTelemetryGroups}
@@ -679,6 +737,11 @@ export function BleSettingsPanel({
   onApply,
   onDraftChange,
   onSave,
+  onRefresh,
+  canRefresh = false,
+  unsaved = false,
+  needsRefresh = false,
+  error,
   snapshot
 }: {
   busy: boolean;
@@ -686,6 +749,11 @@ export function BleSettingsPanel({
   onApply(): void;
   onDraftChange(setting: BleSettingDraft, value: number): void;
   onSave(): void;
+  onRefresh?(): void;
+  canRefresh?: boolean;
+  unsaved?: boolean;
+  needsRefresh?: boolean;
+  error?: string;
   snapshot?: BleSnapshot;
 }) {
   const dirtyCount = drafts.filter((d) => d.dirty).length;
@@ -719,7 +787,7 @@ export function BleSettingsPanel({
       {snapshot?.readOnly ? (
         <div className="callout callout-warning">
           <AlertTriangle size={15} />
-          <p>Bluetooth reports read-only mode. Runtime writes and Save are disabled.</p>
+          <p>{snapshot.accessUnknown ? "Bluetooth write access could not be read. Refresh settings to try again." : "Bluetooth reports read-only mode. Runtime writes and Save are disabled."}</p>
         </div>
       ) : null}
 
@@ -732,7 +800,7 @@ export function BleSettingsPanel({
                 return (
                   <div className="grouped-panel-row telemetry-secondary-row settings-row" data-dirty={setting.dirty ? "true" : "false"} key={setting.id}>
                     <dt>
-                      <span>{setting.name}</span>
+                      <span id={`setting-label-${setting.id}`}>{setting.name}</span>
                       <span className="tooltip-anchor telemetry-field-help">
                         <button aria-describedby={helpId} aria-label={`${setting.name} details`} className="icon-help" type="button">
                           <CircleHelp size={13} />
@@ -743,7 +811,7 @@ export function BleSettingsPanel({
                         </span>
                       </span>
                       {!setting.writable ? (
-                        <span className="settings-row-meta" data-tone="neutral">Read-only</span>
+                        <span className="settings-row-meta" data-tone="neutral">{setting.readError ? "Unavailable" : "On-device only"}</span>
                       ) : setting.dirty ? (
                         <span className="settings-row-meta" data-tone="accent">Staged</span>
                       ) : null}
@@ -760,9 +828,13 @@ export function BleSettingsPanel({
       </div>
 
       <div className="flash-action-bar">
+        <p className="settings-save-status" role="status">
+          {needsRefresh ? "Refresh settings to resolve an uncertain write." : dirtyCount ? `${dirtyCount} change(s) staged. Apply before saving.` : unsaved ? "Changes applied. Save to keep them after reboot." : "No pending changes."}
+        </p>
+        {canRefresh ? <button className="btn" disabled={busy} onClick={onRefresh} type="button">Refresh settings</button> : null}
         <button
           className="btn"
-          disabled={busy || !snapshot || snapshot.readOnly || !dirtyCount}
+          disabled={busy || !snapshot || snapshot.readOnly || !dirtyCount || needsRefresh}
           onClick={onApply}
           title="Write the staged values to the iron's runtime settings. Takes effect immediately but is lost on reboot until you Save to flash."
           type="button"
@@ -772,7 +844,7 @@ export function BleSettingsPanel({
         </button>
         <button
           className="btn btn-primary"
-          disabled={busy || !snapshot || snapshot.readOnly}
+          disabled={busy || !snapshot || snapshot.readOnly || !unsaved || dirtyCount > 0 || needsRefresh}
           onClick={onSave}
           title="Persist the current runtime settings to the iron's flash memory so they survive a reboot."
           type="button"
@@ -780,6 +852,7 @@ export function BleSettingsPanel({
           <Save size={14} /> Save to flash
         </button>
       </div>
+      {error ? <p className="callout callout-warning" role="alert">{error}</p> : null}
     </div>
   );
 }

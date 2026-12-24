@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Bundles IronOS releases into public/firmware/{tag}/ so the static deploy can
-// serve firmware assets same-origin (release-assets.githubusercontent.com does
+// Bundles IronOS releases into public/firmware/{bundle}/{tag}/ so the static deploy can
+// serve firmware same-origin. Each language is published as its own file, so a
+// visitor downloads about 200 KB instead of a 16 MB archive (release-assets.githubusercontent.com does
 // not send CORS headers, so the browser cannot fetch GitHub release downloads
 // directly). Generates public/releases.json for the runtime catalog.
 //
@@ -8,11 +9,12 @@
 // CI failures). The runtime falls back to the sample catalog when the file is
 // missing, so demos still work.
 
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { strFromU8, unzipSync } from "fflate";
 
 const REPO = "Ralim/IronOS";
 // GitHub Pages currently caps published sites at 1 GB. Keep a small reserve for
@@ -24,6 +26,11 @@ const PER_PAGE = 100;
 const DEFAULT_MAX_RELEASE_PAGES = 20;
 const ASSET_NAMES = new Set(["Pinecil.zip", "Pinecilv2.zip", "metadata.zip"]);
 const FIRMWARE_ASSET_NAMES = new Set(["Pinecil.zip", "Pinecilv2.zip"]);
+// The one file format the app flashes for each model.
+const FIRMWARE_FILE_PATTERNS = {
+  "Pinecil.zip": /^Pinecil_([A-Z_]+)\.dfu$/,
+  "Pinecilv2.zip": /^Pinecilv2_([A-Z_]+)\.bin$/
+};
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..");
@@ -118,16 +125,135 @@ export async function fetchReleasePages({ useToken, maxPages = maxReleasePages()
   return releases;
 }
 
-async function downloadTo(url, destination) {
-  const res = await fetch(url, { redirect: "follow" });
-  if (!res.ok) throw new Error(`Download ${url} returned ${res.status}`);
-  const buffer = Buffer.from(await res.arrayBuffer());
-  await mkdir(dirname(destination), { recursive: true });
-  await writeFile(destination, buffer);
-  return {
-    size: buffer.length,
-    sha256: createHash("sha256").update(buffer).digest("hex")
-  };
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+
+// A replaced GitHub asset gets a new identity. Cache contents are checked on
+// every reuse; an interrupted download never becomes a valid cache entry.
+async function cachedAsset(asset, cacheDir, fetchImpl) {
+  const key = sha256(JSON.stringify([asset.id, asset.updated_at, asset.size, asset.digest, asset.browser_download_url]));
+  const path = join(cacheDir, key);
+  const expectedHash = asset.digest?.startsWith("sha256:") ? asset.digest.slice(7).toLowerCase() : undefined;
+  try {
+    const [bytes, savedHash] = await Promise.all([readFile(path), readFile(`${path}.sha256`, "utf8")]);
+    const hash = sha256(bytes);
+    if (bytes.length === asset.size && hash === savedHash && (!expectedHash || hash === expectedHash)) {
+      return bytes;
+    }
+  } catch { /* Missing/incomplete cache entries are downloaded again. */ }
+
+  const response = await fetchImpl(asset.browser_download_url, { redirect: "follow" });
+  if (!response.ok) throw new Error(`Download ${asset.browser_download_url} returned ${response.status}`);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  const hash = sha256(bytes);
+  if (bytes.length !== asset.size) throw new Error(`Downloaded size mismatch for ${asset.name}.`);
+  if (expectedHash && hash !== expectedHash) throw new Error(`Downloaded checksum mismatch for ${asset.name}.`);
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, bytes);
+    await rename(temporary, path);
+    await writeFile(`${path}.sha256`, hash);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+  return bytes;
+}
+
+const baseName = (path) => path.split("/").at(-1);
+
+export function extractFirmwareFiles(assetName, archive) {
+  const pattern = FIRMWARE_FILE_PATTERNS[assetName];
+  const entries = unzipSync(archive, { filter: (file) => pattern.test(baseName(file.name)) });
+  return Object.entries(entries).map(([path, bytes]) => {
+    const name = baseName(path);
+    return { name, language: name.match(pattern)[1], bytes };
+  });
+}
+
+// Language display names, per model archive, from the release's metadata.zip.
+export function readLanguageNames(archive) {
+  const names = {};
+  const entries = unzipSync(archive, { filter: (file) => /^Pinecil(v2)?\.json$/.test(baseName(file.name)) });
+  for (const [path, bytes] of Object.entries(entries)) {
+    const { contents = {} } = JSON.parse(strFromU8(bytes));
+    names[baseName(path).replace(/json$/, "zip")] = Object.fromEntries(
+      Object.values(contents)
+        .filter((entry) => entry.language_code && entry.language_name)
+        .map((entry) => [entry.language_code, entry.language_name])
+    );
+  }
+  return names;
+}
+
+// Publish immutable asset paths first, then atomically replace the catalog.
+// Failures before that single rename leave the previous catalog and all of its
+// assets intact. Completed downloads remain cached for the next attempt.
+export async function bundleReleases({
+  releases, outputDir = publicDir, cacheDir = join(repoRoot, ".cache", "firmware-assets"),
+  budgetBytes = releaseBundleBudgetBytes(), fetchImpl = fetch, logger = console
+}) {
+  if (!releases.length) throw new Error("No releases selected for bundling.");
+  const root = join(outputDir, "firmware");
+  const bundle = `bundle-${randomUUID()}`;
+  const destination = join(root, bundle);
+  const temporaryCatalog = join(outputDir, `releases.${bundle}.tmp`);
+  await mkdir(destination, { recursive: true });
+  await mkdir(cacheDir, { recursive: true });
+  const catalog = { generatedAt: new Date().toISOString(), releases: [] };
+  let totalBytes = 0;
+  let published = false;
+  try {
+    for (const [index, release] of releases.entries()) {
+      const safeTag = `${index}-${release.tag_name.replace(/[^A-Za-z0-9._-]/g, "_")}`;
+      const downloads = [];
+      for (const asset of expectedBundleAssets(release)) {
+        logger.log(`[bundle-releases]   ${release.tag_name}/${asset.name}`);
+        downloads.push({ asset, bytes: await cachedAsset(asset, cacheDir, fetchImpl) });
+      }
+      const metadata = downloads.find(({ asset }) => asset.name === "metadata.zip");
+      const languageNames = metadata ? readLanguageNames(metadata.bytes) : {};
+      const assets = [];
+      for (const { asset, bytes } of downloads) {
+        if (asset === metadata?.asset) continue;
+        const files = [];
+        for (const file of extractFirmwareFiles(asset.name, bytes)) {
+          totalBytes += file.bytes.length;
+          if (totalBytes > budgetBytes) throw new Error("Extracted firmware exceeds the release asset budget.");
+          await mkdir(join(destination, safeTag), { recursive: true });
+          await writeFile(join(destination, safeTag, file.name), file.bytes);
+          files.push({ name: file.name, language: file.language,
+            language_name: languageNames[asset.name]?.[file.language], size: file.bytes.length,
+            sha256: sha256(file.bytes), url: `firmware/${bundle}/${safeTag}/${file.name}` });
+        }
+        // Very old releases can have a different layout. Leave those out, but
+        // treat it as a failure for the newest one: the format must have changed.
+        if (!files.length) {
+          const message = `No flashable files found in ${release.tag_name}/${asset.name}`;
+          if (index === 0) throw new Error(`${message}.`);
+          logger.warn(`[bundle-releases] ${message}; skipping it.`);
+          continue;
+        }
+        assets.push({ id: asset.id, name: asset.name, size: asset.size,
+          browser_download_url: asset.browser_download_url, files });
+      }
+      if (!assets.length) continue;
+      catalog.releases.push({ tag_name: release.tag_name, name: release.name ?? release.tag_name,
+        prerelease: Boolean(release.prerelease), draft: false, published_at: release.published_at,
+        html_url: release.html_url, assets });
+    }
+    await writeFile(temporaryCatalog, JSON.stringify(catalog));
+    await rename(temporaryCatalog, join(outputDir, "releases.json"));
+    published = true;
+    // Remove obsolete bundles only after the new catalog is usable. This also
+    // clears orphaned directories left by a killed previous build.
+    for (const entry of await readdir(root)) {
+      if (entry !== bundle) await rm(join(root, entry), { recursive: true, force: true });
+    }
+    logger.log(`[bundle-releases] Wrote ${catalog.releases.length} releases (${formatBytes(totalBytes)}).`);
+    return catalog;
+  } finally {
+    await rm(temporaryCatalog, { force: true });
+    if (!published) await rm(destination, { recursive: true, force: true });
+  }
 }
 
 export async function rehashExistingCatalog({ logger = console } = {}) {
@@ -144,24 +270,24 @@ export async function rehashExistingCatalog({ logger = console } = {}) {
   let totalBytes = 0;
   const firmwareRoot = resolve(firmwareDir) + sep;
   for (const release of catalog.releases) {
-    for (const asset of release.assets ?? []) {
-      const relativeUrl = String(asset.browser_download_url ?? "").replace(/^\/+/, "");
-      const assetPath = resolve(publicDir, relativeUrl);
-      if (!assetPath.startsWith(firmwareRoot)) {
-        throw new Error(`Catalog asset path is outside public/firmware: ${relativeUrl || "(missing)"}.`);
+    for (const file of (release.assets ?? []).flatMap((asset) => asset.files ?? [])) {
+      const relativeUrl = String(file.url ?? "").replace(/^\/+/, "");
+      const filePath = resolve(publicDir, relativeUrl);
+      if (!filePath.startsWith(firmwareRoot)) {
+        throw new Error(`Catalog file path is outside public/firmware: ${relativeUrl || "(missing)"}.`);
       }
-      const bytes = await readFile(assetPath);
-      asset.size = bytes.length;
-      asset.sha256 = createHash("sha256").update(bytes).digest("hex");
+      const bytes = await readFile(filePath);
+      file.size = bytes.length;
+      file.sha256 = sha256(bytes);
       assetCount += 1;
       totalBytes += bytes.length;
     }
   }
 
   catalog.generatedAt = new Date().toISOString();
-  await writeFile(catalogPath, `${JSON.stringify(catalog, null, 2)}\n`);
+  await writeFile(catalogPath, JSON.stringify(catalog));
   logger.log(
-    `[bundle-releases] Rehashed ${assetCount} existing assets in ${catalogPath} (${formatBytes(totalBytes)}).`
+    `[bundle-releases] Rehashed ${assetCount} existing files in ${catalogPath} (${formatBytes(totalBytes)}).`
   );
   return { assetCount, totalBytes, catalogPath };
 }
@@ -215,58 +341,7 @@ async function main() {
   const picked = await loadSelectableReleases({ budgetBytes });
   if (!picked.length) throw new Error("No releases matched the stable/prerelease filter.");
 
-  if (existsSync(firmwareDir)) await rm(firmwareDir, { recursive: true, force: true });
-  await mkdir(firmwareDir, { recursive: true });
-
-  const catalog = [];
-  let bundledBytes = 0;
-  for (const release of picked) {
-    const safeTag = release.tag_name.replace(/[^A-Za-z0-9._-]/g, "_");
-    const tagDir = join(firmwareDir, safeTag);
-    await mkdir(tagDir, { recursive: true });
-
-    const localAssets = [];
-    let releaseBytes = 0;
-    for (const asset of release.assets) {
-      if (!ASSET_NAMES.has(asset.name)) continue;
-      const dest = join(tagDir, asset.name);
-      console.log(`[bundle-releases]   ${release.tag_name}/${asset.name} (${(asset.size / 1024).toFixed(0)} KiB)`);
-      const { size, sha256 } = await downloadTo(asset.browser_download_url, dest);
-      releaseBytes += size;
-      localAssets.push({
-        id: asset.id,
-        name: asset.name,
-        size,
-        sha256,
-        content_type: asset.content_type,
-        // Path is relative to the deployed root; the runtime prefixes basePath.
-        browser_download_url: `firmware/${safeTag}/${asset.name}`
-      });
-    }
-    if (!localAssets.length) {
-      console.warn(`[bundle-releases]   skipping ${release.tag_name} — no expected assets present`);
-      continue;
-    }
-    if (bundledBytes + releaseBytes > budgetBytes) {
-      await rm(tagDir, { recursive: true, force: true });
-      console.warn(`[bundle-releases]   skipping ${release.tag_name} — downloaded assets would exceed the release asset budget`);
-      break;
-    }
-    bundledBytes += releaseBytes;
-    // Emit the same shape as the GitHub releases API so the runtime can reuse normalizeReleases().
-    catalog.push({
-      tag_name: release.tag_name,
-      name: release.name ?? release.tag_name,
-      prerelease: Boolean(release.prerelease),
-      draft: false,
-      published_at: release.published_at,
-      html_url: release.html_url,
-      assets: localAssets
-    });
-  }
-
-  await writeFile(catalogPath, JSON.stringify({ generatedAt: new Date().toISOString(), releases: catalog }, null, 2));
-  console.log(`[bundle-releases] Wrote ${catalog.length} releases to ${catalogPath} (${formatBytes(bundledBytes)} bundled assets).`);
+  await bundleReleases({ releases: picked, budgetBytes });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

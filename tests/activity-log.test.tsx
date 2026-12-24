@@ -116,3 +116,13 @@ describe("ActivityLog", () => {
     expect(container.querySelector(".activity-progress-fill")).not.toBeInTheDocument();
   });
 });
+
+it("exposes expansion state and determinate progress to assistive technology", () => {
+  renderActivity("flash");
+  const toggle = screen.getByRole("button", { name: "Activity Writing" });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(screen.getByRole("progressbar", { name: "Writing" })).toHaveAttribute("aria-valuenow", "100");
+  fireEvent.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(document.getElementById(toggle.getAttribute("aria-controls")!)).toHaveAttribute("aria-hidden", "false");
+});

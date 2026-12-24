@@ -25,6 +25,7 @@
 // from https://github.com/pine64/blisp.
 
 import type { FlashProgress } from "@/lib/types";
+import { delay } from "@/lib/utils/delay";
 
 // Where the eflash_loader expects to live in TCM RAM on BL70x.
 export const BL70X_TCM_ADDRESS = 0x22010000;
@@ -41,10 +42,6 @@ const LOAD_SEGMENT_PROGRESS_INTERVAL_BYTES = 8 * 1024;
 const FLASH_WRITE_CHUNK_BROWSER = 372;
 const BL70X_EFLASH_LOADER_CLOCK_OFFSET = 0xe0;
 const BL70X_EFLASH_LOADER_32MHZ_CLOCK = 1;
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 export function segmentChunkSize(): number {
   return SEGMENT_CHUNK_SIZE_BROWSER;

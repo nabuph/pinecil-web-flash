@@ -89,6 +89,8 @@ export function Sidebar({
         <div className="sidebar-brand-text">
           <strong>Pinecil Web Flash</strong>
         </div>
+        {/* Shown when the layout is too narrow for the footer below. */}
+        <ThemeSwitch onTheme={onTheme} theme={theme} />
       </div>
 
       {/* Mode navigation */}
@@ -100,7 +102,7 @@ export function Sidebar({
               aria-label={label}
               aria-pressed={mode === value}
               className="sidebar-nav-item"
-              disabled={Boolean(disabledReason)}
+              disabled={busy || Boolean(disabledReason)}
               key={value}
               onClick={() => onMode(value)}
               title={disabledReason ?? label}

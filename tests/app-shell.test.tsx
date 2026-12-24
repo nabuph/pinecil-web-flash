@@ -1,9 +1,14 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppShell } from "@/components/app-shell";
 
 describe("AppShell connection actions", () => {
+  afterEach(() => vi.unstubAllGlobals());
   beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ releases: [{
+      tag_name: "v2.23", name: "IronOS", prerelease: false, draft: false, published_at: "2026-01-01", html_url: "https://example.test/release",
+      assets: [{ id: 1, name: "Pinecilv2.zip", files: [{ language: "EN", size: 1, sha256: "0", url: "firmware/v2.23/Pinecilv2_EN.bin" }] }]
+    }] }) })));
     Object.defineProperty(window, "matchMedia", {
       configurable: true,
       value: vi.fn(() => ({
@@ -100,13 +105,13 @@ describe("AppShell connection actions", () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Read firmware" })).toBeInTheDocument();
+      expect(screen.getAllByRole("button", { name: "Read firmware" })[0]).toBeInTheDocument();
     });
     expect(screen.queryByText("Firmware v2.23")).not.toBeInTheDocument();
     expect(screen.queryByText("Boot ROM 1.2.3.4")).not.toBeInTheDocument();
 
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Read firmware" }));
+      fireEvent.click(screen.getAllByRole("button", { name: "Read firmware" })[0]);
     });
 
     await waitFor(() => {
@@ -151,5 +156,66 @@ describe("AppShell connection actions", () => {
     await waitFor(() => {
       expect(screen.getByText(/Chrome closed the USB device chooser/)).toBeInTheDocument();
     });
+  });
+  it("disables firmware flashing when the selected channel has no releases", async () => {
+    render(<AppShell />);
+    fireEvent.click(screen.getByRole("button", { name: "USB demo" }));
+    await screen.findByRole("option", { name: "v2.23" });
+    fireEvent.change(screen.getByRole("combobox", { name: "Channel" }), { target: { value: "prerelease" } });
+    for (const checkbox of screen.getAllByRole("checkbox")) fireEvent.click(checkbox);
+    expect(screen.getByRole("combobox", { name: "Release" })).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Flash Firmware" })).toBeDisabled();
+    expect(screen.getByText(/No compatible releases in this channel/)).toBeInTheDocument();
+  });
+
+  it("allows USB when Bluetooth is unavailable and explains the specific limitation", async () => {
+    Object.defineProperty(navigator, "serial", { configurable: true, value: {} });
+    render(<AppShell />);
+    expect(await screen.findByText("Some connection methods are unavailable")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Connect USB" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Connect Bluetooth" })).toBeDisabled();
+    expect(screen.queryByText("Chromium-based browser required")).not.toBeInTheDocument();
+  });
+
+  it("requires applying staged edits before saving and clears the pending state after save", async () => {
+    render(<AppShell />);
+    fireEvent.click(screen.getByRole("button", { name: "Bluetooth demo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    const input = screen.getByRole("spinbutton", { name: "Soldering temperature" });
+    const save = screen.getByRole("button", { name: "Save to flash" });
+    expect(save).toBeDisabled();
+    fireEvent.change(input, { target: { value: "330" } });
+    expect(save).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Apply (1)" }));
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(screen.getByText(/Changes applied. Save to keep/)).toBeInTheDocument();
+    fireEvent.click(save);
+    await waitFor(() => expect(save).toBeDisabled());
+    expect(screen.getByText("No pending changes.")).toBeInTheDocument();
+  });
+
+  it("refuses temperatures the iron cannot use in either unit", async () => {
+    render(<AppShell />);
+    fireEvent.click(screen.getByRole("button", { name: "Bluetooth demo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    const input = screen.getByRole("spinbutton", { name: "Soldering temperature" });
+    const type = (value: string) => fireEvent.change(input, { target: { value } });
+    expect(screen.getByText("10–450 °C")).toBeInTheDocument();
+    type("451");
+    expect(input).toHaveValue(320);
+    expect(screen.getByRole("button", { name: "Apply changes" })).toBeDisabled();
+    type("5");
+    expect(input).toBeInvalid();
+    fireEvent.blur(input);
+    expect(input).toHaveValue(320);
+
+    fireEvent.click(screen.getByRole("radio", { name: "°F" }));
+    expect(input).toHaveValue(608);
+    expect(screen.getByText("50–850 °F")).toBeInTheDocument();
+    type("851");
+    expect(input).toHaveValue(608);
+    type("850");
+    fireEvent.click(screen.getByRole("radio", { name: "°C" }));
+    expect(input).toHaveValue(450);
   });
 });

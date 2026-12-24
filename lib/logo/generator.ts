@@ -157,7 +157,7 @@ export function resolveLogoImagePlacement(
   };
 }
 
-export async function generateLogoFromImage(input: LogoGenerationInput): Promise<GeneratedLogo> {
+export async function generateLogoFromImage(input: LogoGenerationInput, decodedBitmap?: ImageBitmap): Promise<GeneratedLogo> {
   if (input.erase) {
     return {
       fileName: `pinecil-${input.model}-erase-logo.dfu`,
@@ -173,34 +173,38 @@ export async function generateLogoFromImage(input: LogoGenerationInput): Promise
 
   if (!input.image) throw new Error("Choose an image before generating a logo.");
 
-  const bitmap = await createImageBitmap(input.image);
-  const canvas = document.createElement("canvas");
-  canvas.width = LOGO_WIDTH;
-  canvas.height = LOGO_HEIGHT;
-  const context = canvas.getContext("2d", { willReadFrequently: true });
-  if (!context) throw new Error("Unable to create a canvas context.");
+  const bitmap = decodedBitmap ?? await createImageBitmap(input.image);
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = LOGO_WIDTH;
+    canvas.height = LOGO_HEIGHT;
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    if (!context) throw new Error("Unable to create a canvas context.");
 
-  context.fillStyle = "black";
-  context.fillRect(0, 0, LOGO_WIDTH, LOGO_HEIGHT);
-  const placement = resolveLogoImagePlacement(bitmap.width, bitmap.height, input.imagePan);
-  context.drawImage(bitmap, placement.x, placement.y, placement.width, placement.height);
+    context.fillStyle = "black";
+    context.fillRect(0, 0, LOGO_WIDTH, LOGO_HEIGHT);
+    const placement = resolveLogoImagePlacement(bitmap.width, bitmap.height, input.imagePan);
+    context.drawImage(bitmap, placement.x, placement.y, placement.width, placement.height);
 
-  const rgba = context.getImageData(0, 0, LOGO_WIDTH, LOGO_HEIGHT).data;
-  const pixels = imageToPixels(rgba, input.threshold, input.invert);
-  const bytes = buildLogoDfu(input.model, pixels);
-  const fileStem = input.image.name.replace(/\.[^.]+$/, "").replace(/[^a-z0-9-]+/gi, "-").replace(/^-|-$/g, "").toLowerCase() || "logo";
+    const rgba = context.getImageData(0, 0, LOGO_WIDTH, LOGO_HEIGHT).data;
+    const pixels = imageToPixels(rgba, input.threshold, input.invert);
+    const bytes = buildLogoDfu(input.model, pixels);
+    const fileStem = input.image.name.replace(/\.[^.]+$/, "").replace(/[^a-z0-9-]+/gi, "-").replace(/^-|-$/g, "").toLowerCase() || "logo";
 
-  return {
-    fileName: `pinecil-${input.model}-${fileStem}.dfu`,
-    bytes,
-    pixels,
-    width: LOGO_WIDTH,
-    height: LOGO_HEIGHT,
-    previewUrl: canvas.toDataURL("image/png"),
-    formatNote:
-      input.animationMode === "animated"
-        ? "Animated input flattened to the first browser-decoded frame, then converted to the official IronOS logo page."
-        : "Static image converted to the official 96x16 one-bit IronOS logo page.",
-    isErase: false
-  };
+    return {
+      fileName: `pinecil-${input.model}-${fileStem}.dfu`,
+      bytes,
+      pixels,
+      width: LOGO_WIDTH,
+      height: LOGO_HEIGHT,
+      previewUrl: canvas.toDataURL("image/png"),
+      formatNote:
+        input.animationMode === "animated"
+          ? "Animated input flattened to the first browser-decoded frame, then converted to the official IronOS logo page."
+          : "Static image converted to the official 96x16 one-bit IronOS logo page.",
+      isErase: false
+    };
+  } finally {
+    if (!decodedBitmap) bitmap.close();
+  }
 }

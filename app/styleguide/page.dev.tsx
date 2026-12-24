@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { AlertTriangle, Info, Loader2, Plug, Upload, Zap } from "lucide-react";
 import { ActivityLog, type LogLine } from "@/components/activity-log";
 import { Pine64Logo } from "@/components/pine64-logo";
-import { footerLinks, ThemeSwitch, type ThemePreference } from "@/components/sidebar";
+import { footerLinks, ThemeSwitch } from "@/components/sidebar";
+import { useTheme } from "@/hooks/use-theme";
 import { InfoRows, SafetyChecklist, EmptyConnectNotice } from "@/components/shared";
 
 /* ── Helpers ──────────────────────────────────────────────────────────────── */
@@ -145,29 +146,10 @@ function MockLogoPixels() {
 /* ── Style Guide Page ─────────────────────────────────────────────────────── */
 
 export default function StyleGuidePage() {
-  const [theme, setTheme] = useState<ThemePreference>("system");
+  const [theme, setTheme] = useTheme();
   const [safetyValues, setSafetyValues] = useState([false, true, false]);
   const [activityOpen, setActivityOpen] = useState(true);
   const [activityLogs, setActivityLogs] = useState(sampleActivityLogs);
-
-  useEffect(() => {
-    const stored = window.localStorage.getItem("pinecil-theme");
-    if (stored === "system" || stored === "light" || stored === "dark") setTheme(stored);
-  }, []);
-
-  useEffect(() => {
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const apply = () => {
-      const resolved = theme === "system" ? (media.matches ? "dark" : "light") : theme;
-      document.documentElement.dataset.theme = resolved;
-      document.documentElement.style.colorScheme = resolved;
-      window.localStorage.setItem("pinecil-theme", theme);
-    };
-    apply();
-    if (theme !== "system") return;
-    media.addEventListener("change", apply);
-    return () => media.removeEventListener("change", apply);
-  }, [theme]);
 
   return (
     <div style={{ minHeight: "100vh", background: "var(--bg)", color: "var(--fg)", fontFamily: "var(--font-sans)" }}>
