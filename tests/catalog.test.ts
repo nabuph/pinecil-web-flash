@@ -1,25 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { classifyAsset, compatibleFirmwareReleases, firmwareFileName, normalizeReleases } from "@/lib/catalog/releases";
+import { classifyAsset, compatibleFirmwareReleases, firmwareFileName, languagesFor, normalizeReleases } from "@/lib/catalog/releases";
 
 describe("release catalog", () => {
-  it("classifies IronOS Pinecil assets", () => {
-    expect(
-      classifyAsset({
-        id: 1,
-        name: "Pinecilv2.zip",
-        size: 123,
-        browser_download_url: "https://example.test/Pinecilv2.zip",
-        sha256: "abc123"
-      })
-    ).toMatchObject({ model: "v2", kind: "firmware", sha256: "abc123" });
-    expect(
-      classifyAsset({
-        id: 2,
-        name: "metadata.zip",
-        size: 123,
-        browser_download_url: "https://example.test/metadata.zip"
-      })
-    ).toMatchObject({ model: "all", kind: "metadata" });
+  it("maps bundled archives to a model and its language files", () => {
+    const files = [
+      { language: "PL", language_name: "Polski", size: 2, sha256: "b", url: "firmware/Pinecilv2_PL.bin" },
+      { language: "EN", size: 1, sha256: "a", url: "firmware/Pinecilv2_EN.bin" }
+    ];
+    const asset = classifyAsset({ id: 1, name: "Pinecilv2.zip", files })!;
+    expect(asset).toMatchObject({ model: "v2", files: [{ language: "PL", languageName: "Polski", sha256: "b" }, { language: "EN" }] });
+    expect(languagesFor(asset)).toEqual([{ code: "EN", name: "English" }, { code: "PL", name: "Polski" }]);
+    expect(classifyAsset({ id: 2, name: "Pinecil.zip" })).toMatchObject({ model: "v1", files: [] });
+    expect(classifyAsset({ id: 3, name: "metadata.zip" })).toBeNull();
   });
 
   it("normalizes stable and prerelease data", () => {
@@ -32,8 +24,8 @@ describe("release catalog", () => {
         published_at: "2026-01-01T00:00:00Z",
         html_url: "https://example.test/release",
         assets: [
-          { id: 1, name: "Pinecil.zip", size: 10, browser_download_url: "x" },
-          { id: 2, name: "Pinecilv2.zip", size: 10, browser_download_url: "x" }
+          { id: 1, name: "Pinecil.zip" },
+          { id: 2, name: "Pinecilv2.zip" }
         ]
       }
     ]);
@@ -57,7 +49,7 @@ describe("release catalog", () => {
         published_at: "2022-07-13T00:00:00Z",
         html_url: "https://example.test/v2.19",
         assets: [
-          { id: 1, name: "Pinecil.zip", size: 10, browser_download_url: "x" }
+          { id: 1, name: "Pinecil.zip" }
         ]
       },
       {
@@ -68,8 +60,8 @@ describe("release catalog", () => {
         published_at: "2023-01-01T00:00:00Z",
         html_url: "https://example.test/v2.21",
         assets: [
-          { id: 2, name: "Pinecil.zip", size: 10, browser_download_url: "x" },
-          { id: 3, name: "Pinecilv2.zip", size: 10, browser_download_url: "x" }
+          { id: 2, name: "Pinecil.zip" },
+          { id: 3, name: "Pinecilv2.zip" }
         ]
       }
     ]);

@@ -11,6 +11,8 @@ export function Pine64Logo({
 }) {
   const width = Math.round(size * 0.73);
   const mark = (
+    // A small SVG gains nothing from next/image.
+    // eslint-disable-next-line @next/next/no-img-element
     <img
       alt={variant === "logotype" ? "" : "PINE64 pinecone logo"}
       aria-hidden={variant === "logotype" ? "true" : undefined}

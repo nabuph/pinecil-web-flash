@@ -5,19 +5,23 @@ import { CircleHelp, Download, Loader2, ShieldCheck, Upload, Zap } from "lucide-
 import type { FlashTarget, GeneratedLogo, LogoPanOffset } from "@/lib/types";
 import { EmptyConnectNotice, FileInput, SafetyChecklist } from "@/components/shared";
 
-function renderPixels(pixels: Uint8Array) {
-  return (
-    <span className="pixel-grid">
-      {Array.from(pixels).map((pixel, index) => (
-        <i data-on={pixel ? "true" : "false"} key={index} />
-      ))}
-    </span>
-  );
+function PixelPreview({ height, pixels, width }: Pick<GeneratedLogo, "height" | "pixels" | "width">) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const context = canvasRef.current?.getContext("2d");
+    if (!context) return;
+    const image = context.createImageData(width, height);
+    pixels.forEach((pixel, index) => image.data.set(pixel ? [232, 232, 232, 255] : [5, 5, 5, 255], index * 4));
+    context.putImageData(image, 0, 0);
+  }, [height, pixels, width]);
+  return <canvas className="pixel-preview" height={height} ref={canvasRef} width={width} />;
 }
 
 export function LogoStudio({
   busy,
   converting,
+  canEditImage = false,
+  error,
   generatedLogo,
   imagePan,
   invert,
@@ -38,6 +42,8 @@ export function LogoStudio({
 }: {
   busy: boolean;
   converting: boolean;
+  canEditImage?: boolean;
+  error?: string;
   generatedLogo?: GeneratedLogo;
   imagePan: LogoPanOffset;
   invert: boolean;
@@ -57,11 +63,8 @@ export function LogoStudio({
   threshold: number;
 }) {
   const disabled = !target || busy;
-  const [buttonsConverting, setButtonsConverting] = useState(converting);
-  const actionDisabled = disabled || buttonsConverting;
-  const [thresholdValue, setThresholdValue] = useState(threshold);
   const [isRepositioning, setIsRepositioning] = useState(false);
-  const thresholdTimer = useRef<number | undefined>(undefined);
+  const actionDisabled = disabled || converting || isRepositioning;
   const dragRef = useRef<{
     pointerId: number;
     startX: number;
@@ -70,25 +73,7 @@ export function LogoStudio({
     width: number;
     height: number;
   } | undefined>(undefined);
-  const canPanImage = Boolean(generatedLogo && !generatedLogo.isErase && !disabled);
-
-  useEffect(() => {
-    setThresholdValue(threshold);
-  }, [threshold]);
-
-  useEffect(() => {
-    setButtonsConverting(converting || isRepositioning);
-  }, [converting, isRepositioning]);
-
-  useEffect(() => () => {
-    if (thresholdTimer.current !== undefined) window.clearTimeout(thresholdTimer.current);
-  }, []);
-
-  const handleThreshold = (value: number) => {
-    setThresholdValue(value);
-    if (thresholdTimer.current !== undefined) window.clearTimeout(thresholdTimer.current);
-    thresholdTimer.current = window.setTimeout(() => onThreshold(value), 120);
-  };
+  const canPanImage = canEditImage && !disabled;
 
   const clampPan = (value: number) => Math.min(1, Math.max(-1, value));
   const zoomValue = imagePan.zoom ?? 1;
@@ -97,7 +82,6 @@ export function LogoStudio({
 
   const finishRepositioning = () => {
     setIsRepositioning(false);
-    if (!converting) setButtonsConverting(false);
   };
 
   return (
@@ -110,6 +94,7 @@ export function LogoStudio({
       </div>
 
       {!target ? <EmptyConnectNotice /> : null}
+      {error ? <p className="callout callout-warning" role="alert">{error} Choose another image or file to continue.</p> : null}
 
       <div className="section-card">
         <div className="section-card-body">
@@ -155,6 +140,22 @@ export function LogoStudio({
               <div
                 aria-label="96×16 logo preview"
                 className="logo-screen"
+                role="img"
+                tabIndex={canPanImage ? 0 : undefined}
+                aria-describedby="logo-position-help"
+                onKeyDown={(event) => {
+                  if (!canPanImage) return;
+                  const step = event.shiftKey ? 0.2 : 0.05;
+                  const offsets: Record<string, [number, number]> = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] };
+                  if (event.key === "Home") {
+                    event.preventDefault();
+                    onImagePan({ ...imagePan, x: 0, y: 0 });
+                  } else if (offsets[event.key]) {
+                    event.preventDefault();
+                    const [x, y] = offsets[event.key];
+                    onImagePan({ ...imagePan, x: clampPan(imagePan.x + x), y: clampPan(imagePan.y + y) });
+                  }
+                }}
                 data-pannable={canPanImage ? "true" : "false"}
                 onPointerDown={(e) => {
                   if (!canPanImage) return;
@@ -168,7 +169,6 @@ export function LogoStudio({
                     height: rect.height
                   };
                   setIsRepositioning(true);
-                  setButtonsConverting(true);
                   e.currentTarget.setPointerCapture(e.pointerId);
                   e.preventDefault();
                 }}
@@ -197,11 +197,12 @@ export function LogoStudio({
                 }}
                 title={canPanImage ? "Drag to reposition. Use Zoom to crop in before dragging horizontally or vertically." : undefined}
               >
-                {generatedLogo ? renderPixels(generatedLogo.pixels) : <span>PINE64</span>}
+                {generatedLogo ? <PixelPreview height={generatedLogo.height} pixels={generatedLogo.pixels} width={generatedLogo.width} /> : <span>PINE64</span>}
               </div>
-              <p style={{ fontSize: 11, color: "var(--fg-subtle)", marginTop: 4 }}>
+              <p className="logo-preview-note">
                 {generatedLogo?.formatNote ?? "96×16 monochrome preview"}
               </p>
+              <p className="logo-preview-note" id="logo-position-help">Drag or use arrow keys to position. Home centers the image.</p>
               <div className="logo-controls">
                 <label className="logo-controls-label">
                   Threshold
@@ -209,9 +210,9 @@ export function LogoStudio({
                     disabled={disabled}
                     max={240}
                     min={16}
-                    onChange={(e) => handleThreshold(Number(e.target.value))}
+                    onChange={(e) => onThreshold(Number(e.target.value))}
                     type="range"
-                    value={thresholdValue}
+                    value={threshold}
                   />
                 </label>
                 <label className="logo-controls-label">

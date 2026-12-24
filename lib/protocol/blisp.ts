@@ -10,6 +10,7 @@ import {
   type BlispCommandSession
 } from "@/lib/protocol/blisp-eflash";
 import type { FlashInput, FlashProgress, FlashResult, FlashTarget, FlasherBackend } from "@/lib/types";
+import { delay } from "@/lib/utils/delay";
 import { sha256Hex } from "@/lib/utils/hash";
 
 const DEFAULT_BAUD_RATE = 460_800;
@@ -71,10 +72,6 @@ function le32(value: number): Uint8Array {
   return out;
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 function elapsedMs(startedAt: number): number {
   return Math.round(performance.now() - startedAt);
 }
@@ -91,28 +88,28 @@ function isKnownPinecilV2SerialPort(port: SerialPort): boolean {
   );
 }
 
-async function selectPinecilV2SerialPort(serial: WebSerial): Promise<SerialPort> {
+async function selectPinecilV2SerialPort(serial: WebSerial, log: WebSerialBlispFlasher["onLog"]): Promise<SerialPort> {
   const authorizedPorts = typeof serial.getPorts === "function"
     ? await serial.getPorts().catch(() => [])
     : [];
   const matches = authorizedPorts.filter(isKnownPinecilV2SerialPort);
   if (matches.length === 1) {
-    WebSerialBlispFlasher.onLog(
+    log(
       "INFO",
       "Previously authorized Pinecil V2 USB serial port found; opening the picker so you can confirm it or choose another port."
     );
   } else if (matches.length > 1) {
-    WebSerialBlispFlasher.onLog(
+    log(
       "INFO",
       "Multiple previously authorized Pinecil V2 serial ports are available; opening the picker."
     );
   } else if (authorizedPorts.length === 1) {
-    WebSerialBlispFlasher.onLog(
+    log(
       "INFO",
       "Previously authorized USB serial port found; opening the picker so you can confirm it or choose another port."
     );
   } else if (authorizedPorts.length > 1) {
-    WebSerialBlispFlasher.onLog(
+    log(
       "INFO",
       "Multiple previously authorized USB serial ports are available; opening the picker."
     );
@@ -492,10 +489,8 @@ export class WebSerialBlispFlasher implements FlasherBackend {
   // Optional injection seam used by tests so they don't have to mock fetch.
   // Production runtime fetches `${basePath}/protocol/bl70x_eflash_loader.bin`.
   static eflashLoaderProvider: () => Promise<Uint8Array> = defaultEflashLoaderProvider;
-  // Static log sink so app-shell can surface BLISP-internal progress and
-  // soft errors without us having to plumb a callback through every method.
-  // Defaults to a no-op; app-shell installs an addLog adapter at mount.
-  static onLog: (
+  // Session-owned callbacks keep independent connections isolated.
+  onLog: (
     level: "INFO" | "OK" | "WARN" | "ERROR",
     message: string,
     options?: { trace?: boolean }
@@ -504,21 +499,21 @@ export class WebSerialBlispFlasher implements FlasherBackend {
   // Fired when the underlying SerialPort raises a 'disconnect' event (e.g.
   // the user pulled the USB cable). app-shell uses this to clear connected
   // state instead of waiting for the next operation to fail.
-  static onDisconnect: (source: WebSerialBlispFlasher) => void = () => undefined;
+  onDisconnect: (source: WebSerialBlispFlasher) => void = () => undefined;
   // Fired immediately before a verified flash requests a device reset. The UI
   // uses this narrow window to distinguish the expected reset disconnect from
   // an unsafe cable removal during erase/write/verify.
-  static onWillReset: (source: WebSerialBlispFlasher) => void = () => undefined;
+  onWillReset: (source: WebSerialBlispFlasher) => void = () => undefined;
   private disconnectListener?: () => void;
 
   async connect(): Promise<FlashTarget> {
     if (!navigator.serial) throw new Error("Web Serial is not available in this browser.");
-    this.port = await selectPinecilV2SerialPort(navigator.serial);
+    this.port = await selectPinecilV2SerialPort(navigator.serial, this.onLog);
     this.session = new SerialBlispSession(this.port);
     // Notify the app immediately when the cable is unplugged. Without this
     // the UI keeps showing "Connected" until the next operation fails.
     this.disconnectListener = () => {
-      WebSerialBlispFlasher.onDisconnect(this);
+      this.onDisconnect(this);
     };
     this.port.addEventListener("disconnect", this.disconnectListener);
     try {
@@ -704,7 +699,7 @@ export class WebSerialBlispFlasher implements FlasherBackend {
           });
         }
       }
-      WebSerialBlispFlasher.onWillReset(this);
+      this.onWillReset(this);
       await this.session.command(0x21, new Uint8Array(), true).catch(() => undefined);
       return {
         ok: true,
@@ -992,7 +987,7 @@ export class WebSerialBlispFlasher implements FlasherBackend {
     await this.eflashHandshake(onProgress);
     const drained = await this.session.readChunk(40);
     if (drained.length > 0) {
-      WebSerialBlispFlasher.onLog("INFO", `Drained ${drained.length} trailing byte(s) after ${context}.`, { trace: true });
+      this.onLog("INFO", `Drained ${drained.length} trailing byte(s) after ${context}.`, { trace: true });
     }
     this.eflashLoaderReady = true;
     this.bootloaderReady = true;
@@ -1081,7 +1076,7 @@ export class WebSerialBlispFlasher implements FlasherBackend {
     onProgress: (event: FlashProgress) => void
   ) {
     if (!this.session) throw new Error("No BLISP serial session is connected.");
-    const log = WebSerialBlispFlasher.onLog;
+    const log = this.onLog;
     const eraseTimeoutMs = eraseResponseTimeoutMs(bytes.length);
     const eraseEnd = address + bytes.length;
     onProgress({

@@ -13,15 +13,21 @@ export interface FirmwareRelease {
   assets: FirmwareAsset[];
 }
 
+export interface FirmwareFile {
+  language: string;
+  languageName?: string;
+  size: number;
+  sha256: string;
+  url: string;
+}
+
 export interface FirmwareAsset {
   assetId: number;
   fileName: string;
-  model: PinecilModel | "all";
-  kind: InstallKind | "metadata";
-  size: number;
-  sha256?: string;
-  downloadUrl?: string;
-  contentType?: string;
+  model: PinecilModel;
+  // One flashable file per language. Empty when the releases came straight from
+  // GitHub, whose downloads a browser is not allowed to fetch.
+  files: FirmwareFile[];
 }
 
 export interface LanguageOption {
@@ -118,7 +124,8 @@ export interface BleSettingOption {
 export interface BleSetting {
   id: number;
   name: string;
-  value: number;
+  value: number | undefined;
+  readError?: string;
   writable: boolean;
   min?: number;
   max?: number;
@@ -133,12 +140,13 @@ export interface BleSnapshot {
   serial?: string;
   uniqueId?: string;
   readOnly: boolean;
+  accessUnknown?: boolean;
   telemetry: Record<string, number>;
   settings: BleSetting[];
 }
 
 export interface BleSettingDraft extends BleSetting {
-  originalValue: number;
-  draftValue: number;
+  originalValue: number | undefined;
+  draftValue: number | undefined;
   dirty: boolean;
 }

@@ -26,7 +26,7 @@ For Pinecil V2 firmware flashing, the browser implementation recreates the core 
 
 ## Browser support
 
-You need a **desktop Chromium-based browser** — Chrome, Edge, Brave, Arc, etc. Safari, Firefox, and mobile browsers do not implement WebUSB/Web Serial/Web Bluetooth and will not work.
+Use a browser that exposes the hardware API for your connection: WebUSB for V1, Web Serial for V2 flashing, or Web Bluetooth for telemetry and settings. Desktop Chrome or Edge is recommended. The app checks each API separately, explains unavailable methods, and keeps supported methods enabled.
 
 The app must be served from `https://` or `localhost` for browser hardware APIs to be available. USB, serial, and Bluetooth permission prompts are always user-initiated by the browser.
 
@@ -38,7 +38,7 @@ The app must be served from `https://` or `localhost` for browser hardware APIs 
 | Pinecil V2 | Web Serial BLISP | Firmware flashing and boot-logo flashing |
 | Pinecil V2 running IronOS 2.21+ | Web Bluetooth | Live telemetry and runtime settings |
 
-Hardware testing note: the Pinecil V2 paths have been tested end to end on real hardware. Pinecil V1 DFU support is implemented and covered by protocol tests, but this maintainer has not physically tested it on a V1 iron.
+Hardware testing note: the Pinecil V2 paths have been tested end to end on real hardware. Pinecil V1 DFU support is implemented and covered by protocol tests, but this maintainer has not physically tested it on a V1 iron. The protocol tests include a simulated V1 bootloader that behaves like real flash: it has to be erased before it is written, and it resets at the end.
 
 ## Connecting your Pinecil
 
@@ -54,9 +54,10 @@ Requires a Pinecil **V2** running IronOS **2.21 or newer**, powered normally (no
 
 - `app/` - Next.js App Router pages, layout, manifest, and global styles.
 - `components/` - the app shell, sidebar, firmware panel, boot-logo studio, Bluetooth panels, activity log, and shared UI.
+- `hooks/` - hardware session ownership, release selection, logo conversion, Bluetooth polling, and staged settings state.
 - `lib/protocol/` - WebUSB DFU and Web Serial BLISP implementations, including the BL70x eflash-loader path.
 - `lib/ble/` - Pinecil V2 Web Bluetooth client, telemetry decoding, and setting definitions.
-- `lib/firmware/`, `lib/logo/`, and `lib/flash/` - firmware extraction, validation, boot-logo generation, hashing, and flash orchestration.
+- `lib/firmware/`, `lib/logo/`, and `lib/flash/` - firmware downloads, validation, boot-logo generation, hashing, and flash orchestration.
 - `scripts/` - release bundling for static deployment.
 - `tests/` - Vitest coverage for protocol logic, release catalog handling, BLE behavior, logo generation, UI flows, and the flash pipeline.
 - `docs/` - maintenance notes and README assets.
@@ -66,7 +67,7 @@ Requires a Pinecil **V2** running IronOS **2.21 or newer**, powered normally (no
 - [Next.js](https://nextjs.org/) 16 (App Router) with `output: "export"` for fully static deployment
 - React 19
 - Native [WebUSB](https://wicg.github.io/webusb/), [Web Serial](https://wicg.github.io/serial/), and [Web Bluetooth](https://webbluetoothcg.github.io/web-bluetooth/) — no third-party hardware libraries
-- [`fflate`](https://github.com/101arrowz/fflate) for unzipping IronOS firmware archives
+- [`fflate`](https://github.com/101arrowz/fflate) for unzipping IronOS firmware archives when the site is built
 - [Vitest](https://vitest.dev/) for unit tests covering the DFU/BLISP/BLE protocol logic
 
 ## Troubleshooting notes
@@ -75,6 +76,16 @@ Requires a Pinecil **V2** running IronOS **2.21 or newer**, powered normally (no
 - If Bluetooth telemetry works but setting writes fail, check that the iron's Bluetooth setting is `+`, not `R`.
 - If USB connection fails, make sure the iron is in the correct mode: USB-C flash mode for firmware/logo updates, normal powered mode for Bluetooth.
 - If the browser reports missing hardware APIs, switch to a desktop Chromium browser on `https://` or `localhost`.
+
+## Development checks and release assets
+
+Run `npm test` for regression coverage and `npm run lint` for lint checks. `BUNDLE_RELEASES=skip npm run build` verifies the static export without downloading firmware; then run `npm run typecheck`. Styles can be previewed at `/styleguide`, which exists only in `npm run dev`. Pull requests run these checks before deployment is allowed on `main`.
+
+`npm run bundle:releases` publishes one file per model and language, so a visitor downloads about 200 KB instead of a 16 MB archive. The app checks each file against its SHA-256 before flashing. The script caches verified downloads in `.cache/firmware-assets/`. It prepares a complete bundle under immutable paths and replaces `public/releases.json` only when all selected assets pass size checks and any available upstream checksum checks. A failed download leaves the previous catalog usable; rerunning reuses completed downloads. Obsolete public bundles are removed after publication. Delete `.cache/firmware-assets/` to discard the download cache. Run only one bundler process per checkout at a time.
+
+Bluetooth edits are staged until **Apply** writes and reads them back. **Save to flash** becomes available after every draft is applied. If a batch fails partway through, confirmed writes remain recorded and **Refresh settings** reconciles any uncertain value before further writes or saving.
+
+Temperatures can only be set within the limits for the unit in use: soldering 10–450 °C or 50–850 °F, sleep 10–300 °C or 50–580 °F. IronOS does not convert temperatures when the unit is changed over Bluetooth, so the app converts the soldering, sleep and boost temperatures itself. It orders those writes so that an interrupted change can only leave the iron cooler than intended.
 
 ## Disclaimer
 

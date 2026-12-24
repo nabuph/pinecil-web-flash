@@ -3,29 +3,45 @@ name: Deploy to GitHub Pages
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: pages
-  cancel-in-progress: true
+  group: pages-${{ github.ref }}
+  # Newer pushes replace pull request checks, but never stop a deploy part-way.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
 
       - run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Run regression tests
+        run: npm test
+
+      - name: Restore verified firmware download cache
+        id: firmware-cache
+        if: github.event_name != 'pull_request'
+        uses: actions/cache/restore@v6
+        with:
+          path: .cache/firmware-assets
+          # Never matches exactly; the prefix below finds the newest saved cache.
+          key: firmware-assets-${{ runner.os }}-latest
+          restore-keys: firmware-assets-${{ runner.os }}-
 
       - name: Build static site
         run: npm run build
@@ -42,17 +58,38 @@ jobs:
           # permission on contents this token has no extra power; it just
           # bumps the rate limit to 5,000 req/hour.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUNDLE_RELEASES: ${{ github.event_name == 'pull_request' && 'skip' || '' }}
 
-      - uses: actions/upload-pages-artifact@v3
+      # The key describes the cached files, so a run that downloaded nothing new
+      # does not store another copy.
+      - name: Save new firmware downloads
+        if: >-
+          github.event_name != 'pull_request' &&
+          steps.firmware-cache.outputs.cache-matched-key !=
+          format('firmware-assets-{0}-{1}', runner.os, hashFiles('.cache/firmware-assets/*.sha256'))
+        uses: actions/cache/save@v6
+        with:
+          path: .cache/firmware-assets
+          key: firmware-assets-${{ runner.os }}-${{ hashFiles('.cache/firmware-assets/*.sha256') }}
+
+      - name: Check types
+        run: npm run typecheck -- --incremental false
+
+      - uses: actions/upload-pages-artifact@v5
+        if: github.event_name != 'pull_request'
         with:
           path: out
 
   deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

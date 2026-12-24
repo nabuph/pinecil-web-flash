@@ -18,3 +18,7 @@ public/releases.json
 # local tooling
 .claude/
 .playwright-cli/
+.cache/
+
+# macOS
+.DS_Store

@@ -1,4 +1,8 @@
-import type { BleSetting, BleSettingDraft, BleSnapshot } from "@/lib/types";
+import {
+  BLE_SETTING_IDS, buildBleSettings, convertTemperature, isTemperatureSetting, SETTING, unitFromValue, validateBleSettingValue,
+  type TemperatureUnit
+} from "@/lib/ble/settings";
+import type { BleSettingDraft, BleSnapshot } from "@/lib/types";
 
 export const BLE_BULK_SERVICE = "9eae1000-9d0d-48c5-aa55-33e27f9bc533";
 export const BLE_LIVE_SERVICE = "d85ef000-168e-4a71-aa55-33e27f9bc533";
@@ -11,49 +15,6 @@ const BULK_CHARACTERISTICS = {
   serial: "9eae1004-9d0d-48c5-aa55-33e27f9bc533",
   uniqueId: "9eae1005-9d0d-48c5-aa55-33e27f9bc533"
 } as const;
-
-export const KNOWN_BLE_SETTINGS: BleSetting[] = [
-  { id: 0, name: "Soldering temperature", value: 320, min: 10, max: 450, writable: true, unit: "°C", description: "Main set point used while soldering" },
-  { id: 1, name: "Sleep temperature", value: 150, min: 10, max: 300, writable: true, unit: "°C", description: "Reduced set point while the iron is idle" },
-  { id: 2, name: "Sleep timeout", value: 5, min: 0, max: 60, writable: true, unit: "min", description: "Idle time before the iron enters sleep" },
-  {
-    id: 15, name: "Temperature units", value: 0, min: 0, max: 1, writable: true,
-    description: "Display scale used for all temperatures",
-    options: [
-      { value: 0, label: "°C" },
-      { value: 1, label: "°F" }
-    ]
-  },
-  { id: 24, name: "Power limit", value: 65, min: 0, max: 140, writable: true, unit: "W", description: "Maximum power the iron will draw" },
-  {
-    id: 33, name: "OLED inversion", value: 0, min: 0, max: 1, writable: true,
-    description: "Swap light and dark pixels on the display",
-    options: [
-      { value: 0, label: "Normal" },
-      { value: 1, label: "Inverted" }
-    ]
-  },
-  { id: 34, name: "OLED brightness", value: 16, min: 1, max: 32, writable: true, unit: "/32", description: "Display brightness level" },
-  { id: 35, name: "Logo duration", value: 5, min: 0, max: 60, writable: true, unit: "sec", description: "How long the boot logo is shown at startup" },
-  {
-    id: 37, name: "Bluetooth mode", value: 1, min: 0, max: 2, writable: false,
-    description: "Bluetooth advertising mode (changed on the iron)",
-    options: [
-      { value: 0, label: "Off" },
-      { value: 1, label: "Full" },
-      { value: 2, label: "Read-only" }
-    ]
-  },
-  {
-    id: 38, name: "USB-PD mode", value: 1, min: 0, max: 2, writable: true,
-    description: "USB Power Delivery PPS and EPR behavior",
-    options: [
-      { value: 0, label: "Off" },
-      { value: 1, label: "PPS" },
-      { value: 2, label: "EPR" }
-    ]
-  }
-];
 
 export function settingCharacteristicUuid(id: number): string {
   if (!Number.isInteger(id) || id < 0 || id > 0xffff) throw new Error("BLE setting id must be a uint16.");
@@ -109,12 +70,49 @@ function readTelemetry(view: DataView): Record<string, number> {
   return result;
 }
 
+export type AppliedBleSetting = { id: number; value: number };
+
+export class BleWriteError extends Error {
+  constructor(message: string, readonly applied: AppliedBleSetting[], readonly uncertainId: number) {
+    super(message);
+    this.name = "BleWriteError";
+  }
+}
+
+// Nothing was written: the staged temperatures no longer match the iron.
+export class BleUnitChangedError extends Error {
+  constructor() {
+    super("The temperature unit was changed on the iron. Refresh settings, then check the staged temperatures.");
+    this.name = "BleUnitChangedError";
+  }
+}
+
 export class PinecilBleClient {
-  static onDisconnect: (source: PinecilBleClient) => void = () => undefined;
+  onDisconnect: (source: PinecilBleClient) => void = () => undefined;
   private device?: BluetoothDevice;
   private server?: BluetoothRemoteGATTServer;
   private disconnectListener?: () => void;
-  private readOnly = false;
+  private readOnly = true;
+  private queue: Promise<unknown> = Promise.resolve();
+  private generation = 0;
+  // The boost temperature for each unit while a unit change is unfinished, so a
+  // retry never converts an already converted value.
+  private boostByUnit?: Record<TemperatureUnit, number>;
+
+  // Snapshot, telemetry and writes share one GATT operation queue. Work queued
+  // for an old connection is rejected rather than sent to a replacement iron.
+  private enqueue<T>(operation: (server: BluetoothRemoteGATTServer) => Promise<T>): Promise<T> {
+    const server = this.server;
+    const generation = this.generation;
+    const pending = this.queue.then(async () => {
+      if (!server || !server.connected || generation !== this.generation) throw new Error("Bluetooth client is not connected.");
+      const result = await operation(server);
+      if (generation !== this.generation) throw new Error("Bluetooth connection changed during the operation.");
+      return result;
+    });
+    this.queue = pending.catch(() => undefined);
+    return pending;
+  }
 
   async connect(): Promise<string> {
     if (!navigator.bluetooth) throw new Error("Web Bluetooth is not available in this browser.");
@@ -124,77 +122,129 @@ export class PinecilBleClient {
     });
     if (!device.gatt) throw new Error("Selected device does not expose GATT.");
     this.device = device;
-    this.disconnectListener = () => PinecilBleClient.onDisconnect(this);
-    (device as unknown as EventTarget).addEventListener("gattserverdisconnected", this.disconnectListener);
+    this.disconnectListener = () => {
+      this.generation += 1;
+      this.readOnly = true;
+      this.onDisconnect(this);
+    };
+    device.addEventListener("gattserverdisconnected", this.disconnectListener);
     this.server = await device.gatt.connect();
     return device.name ?? "Pinecil V2";
   }
 
   async snapshot(deviceName = "Pinecil V2"): Promise<BleSnapshot> {
-    if (!this.server) throw new Error("Bluetooth client is not connected.");
-    const [bulk, settingsService] = await Promise.all([
-      this.server.getPrimaryService(BLE_BULK_SERVICE),
-      this.server.getPrimaryService(BLE_SETTINGS_SERVICE)
-    ]);
-
-    const [buildId, serial, uniqueId, telemetry, settings] = await Promise.all([
-      this.readText(bulk, BULK_CHARACTERISTICS.build).catch(() => undefined),
-      this.readBinaryIdentifier(bulk, BULK_CHARACTERISTICS.serial).catch(() => undefined),
-      this.readBinaryIdentifier(bulk, BULK_CHARACTERISTICS.uniqueId).catch(() => undefined),
-      this.readBulkTelemetry(bulk).catch(() => ({})),
-      this.readSettings(settingsService)
-    ]);
-
-    const bleMode = settings.find((setting) => setting.id === 37)?.value;
-    this.readOnly = bleMode === 2;
-    return {
-      deviceName,
-      buildId,
-      serial,
-      uniqueId,
-      readOnly: this.readOnly,
-      telemetry,
-      settings: settings.map((setting) => ({ ...setting, writable: setting.writable && !this.readOnly }))
-    };
+    return this.enqueue(async (server) => {
+      const bulk = await server.getPrimaryService(BLE_BULK_SERVICE);
+      const buildId = await this.readText(bulk, BULK_CHARACTERISTICS.build).catch(() => undefined);
+      const serial = await this.readBinaryIdentifier(bulk, BULK_CHARACTERISTICS.serial).catch(() => undefined);
+      const uniqueId = await this.readBinaryIdentifier(bulk, BULK_CHARACTERISTICS.uniqueId).catch(() => undefined);
+      const telemetry = await this.readBulkTelemetry(bulk).catch(() => ({}));
+      const settingsService = await server.getPrimaryService(BLE_SETTINGS_SERVICE).catch(() => undefined);
+      const settings = buildBleSettings(await this.readSettingValues(settingsService), buildId);
+      const bleMode = settings.find((setting) => setting.id === SETTING.bluetooth)?.value;
+      this.readOnly = bleMode !== 1;
+      return {
+        deviceName, buildId, serial, uniqueId, telemetry,
+        readOnly: this.readOnly,
+        accessUnknown: bleMode === undefined,
+        settings: settings.map((setting) => ({ ...setting, writable: setting.writable && !this.readOnly }))
+      };
+    });
   }
 
-  async writeSetting(setting: BleSetting, value: number) {
-    if (!this.server) throw new Error("Bluetooth client is not connected.");
-    if (this.readOnly || !setting.writable) throw new Error("This setting is read-only.");
-    if (setting.min !== undefined && value < setting.min) throw new Error(`${setting.name} must be at least ${setting.min}.`);
-    if (setting.max !== undefined && value > setting.max) throw new Error(`${setting.name} must be at most ${setting.max}.`);
-    const settingsService = await this.server.getPrimaryService(BLE_SETTINGS_SERVICE);
-    const characteristic = await settingsService.getCharacteristic(settingCharacteristicUuid(setting.id));
+  private async settingCharacteristic(server: BluetoothRemoteGATTServer, id: number) {
+    return (await server.getPrimaryService(BLE_SETTINGS_SERVICE)).getCharacteristic(settingCharacteristicUuid(id));
+  }
+
+  private async readValue(server: BluetoothRemoteGATTServer, id: number) {
+    return readU16(await (await this.settingCharacteristic(server, id)).readValue());
+  }
+
+  private async writeValue(server: BluetoothRemoteGATTServer, id: number, value: number) {
+    const characteristic = await this.settingCharacteristic(server, id);
     await characteristic.writeValue(uint16Buffer(value));
+    const actual = readU16(await characteristic.readValue());
+    if (actual !== value) throw new Error(`The iron reports ${actual}, not ${value}`);
   }
 
-  async writeSettingDrafts(drafts: BleSettingDraft[]) {
-    const dirtyDrafts = drafts.filter((draft) => draft.dirty);
-    for (const draft of dirtyDrafts) {
-      await this.writeSetting(draft, draft.draftValue);
+  // IronOS only converts temperatures when the unit is changed in its own menu.
+  // Over Bluetooth it would keep the raw numbers, turning 608 °F into 608 °C.
+  private async planUnitChange(server: BluetoothRemoteGATTServer, drafts: BleSettingDraft[]) {
+    const unitDraft = drafts.find((draft) => draft.id === SETTING.temperatureUnit);
+    const touched = drafts.some((draft) => draft.dirty && (isTemperatureSetting(draft.id) || draft.id === SETTING.temperatureUnit));
+    if (!touched && !this.boostByUnit) return undefined;
+    const from = unitFromValue(await this.readValue(server, SETTING.temperatureUnit));
+    const to = unitFromValue(unitDraft?.draftValue);
+    if (!from || !to || from !== unitFromValue(unitDraft?.originalValue)) throw new BleUnitChangedError();
+    for (const draft of drafts) {
+      if (!isTemperatureSetting(draft.id)) continue;
+      if (draft.unit !== to || (from !== to && !draft.dirty)) throw new BleUnitChangedError();
     }
-    return dirtyDrafts.length;
+    if (from !== to && !this.boostByUnit) {
+      const boost = await this.readValue(server, SETTING.boostTemp);
+      this.boostByUnit = { [from]: boost, [to]: convertTemperature(SETTING.boostTemp, boost, from, to) } as Record<TemperatureUnit, number>;
+    }
+    return { from, to };
+  }
+
+  // Pass every draft, not only the changed ones, so the batch can be checked
+  // against the unit the iron is using right now.
+  async writeSettingDrafts(drafts: BleSettingDraft[]): Promise<AppliedBleSetting[]> {
+    const staged = drafts.map((draft) => ({ ...draft }));
+    const dirty = staged.filter((draft) => draft.dirty);
+    for (const draft of dirty) validateBleSettingValue(draft, draft.draftValue);
+    return this.enqueue(async (server) => {
+      if (this.readOnly) throw new Error("Bluetooth write access has not been confirmed. Refresh settings first.");
+      const unit = await this.planUnitChange(server, staged);
+      const writes = dirty.map((draft) => ({ id: draft.id, name: draft.name, value: draft.draftValue! }));
+      if (unit && this.boostByUnit) writes.push({ id: SETTING.boostTemp, name: "Boost temperature", value: this.boostByUnit[unit.to] });
+      if (unit && unit.from !== unit.to) {
+        // The same number is always cooler in °F. Switching to °F first, or to °C
+        // last, means an interrupted batch can only leave the iron too cool.
+        const rank = (id: number) => id === SETTING.temperatureUnit ? 1 : isTemperatureSetting(id) ? (unit.to === "°F" ? 2 : 0) : 3;
+        writes.sort((a, b) => rank(a.id) - rank(b.id));
+      }
+      const applied: AppliedBleSetting[] = [];
+      for (const { id, name, value } of writes) {
+        try {
+          await this.writeValue(server, id, value);
+          if (id !== SETTING.boostTemp) applied.push({ id, value });
+        } catch (error) {
+          throw new BleWriteError(
+            `${name}: ${error instanceof Error ? error.message : "Write failed"}. ${applied.length} change(s) confirmed; refresh settings to check the remaining values.`,
+            applied, id
+          );
+        }
+      }
+      this.boostByUnit = undefined;
+      return applied;
+    });
   }
 
   async saveSettings() {
-    if (!this.server) throw new Error("Bluetooth client is not connected.");
-    if (this.readOnly) throw new Error("The iron is in Bluetooth read-only mode.");
-    const settingsService = await this.server.getPrimaryService(BLE_SETTINGS_SERVICE);
-    const characteristic = await settingsService.getCharacteristic(BLE_SAVE_CHARACTERISTIC);
-    await characteristic.writeValue(uint16Buffer(1));
+    return this.enqueue(async (server) => {
+      if (this.readOnly) throw new Error("Bluetooth write access has not been confirmed.");
+      if (this.boostByUnit) {
+        const unit = unitFromValue(await this.readValue(server, SETTING.temperatureUnit));
+        if (!unit) throw new BleUnitChangedError();
+        await this.writeValue(server, SETTING.boostTemp, this.boostByUnit[unit]);
+        this.boostByUnit = undefined;
+      }
+      const service = await server.getPrimaryService(BLE_SETTINGS_SERVICE);
+      await (await service.getCharacteristic(BLE_SAVE_CHARACTERISTIC)).writeValue(uint16Buffer(1));
+    });
   }
 
   async readLiveTelemetry(): Promise<Record<string, number>> {
-    if (!this.server) throw new Error("Bluetooth client is not connected.");
-    const bulk = await this.server.getPrimaryService(BLE_BULK_SERVICE);
-    return this.readBulkTelemetry(bulk);
+    return this.enqueue(async (server) => this.readBulkTelemetry(await server.getPrimaryService(BLE_BULK_SERVICE)));
   }
 
   disconnect() {
+    this.generation += 1;
+    this.readOnly = true;
+    this.boostByUnit = undefined;
     if (this.device && this.disconnectListener) {
-      try {
-        (this.device as unknown as EventTarget).removeEventListener("gattserverdisconnected", this.disconnectListener);
-      } catch { /* ignore */ }
+      (this.device as unknown as EventTarget).removeEventListener("gattserverdisconnected", this.disconnectListener);
     }
     this.server?.disconnect();
     this.server = undefined;
@@ -211,20 +261,19 @@ export class PinecilBleClient {
   }
 
   private async readBulkTelemetry(service: BluetoothRemoteGATTService) {
-    return readTelemetry(await (await service.getCharacteristic(BULK_CHARACTERISTICS.live)).readValue());
+    const view = await (await service.getCharacteristic(BULK_CHARACTERISTICS.live)).readValue();
+    if (view.byteLength < 4 || view.byteLength % 4) throw new Error("Bluetooth telemetry response is incomplete.");
+    return readTelemetry(view);
   }
 
-  private async readSettings(service: BluetoothRemoteGATTService): Promise<BleSetting[]> {
-    const values = await Promise.all(
-      KNOWN_BLE_SETTINGS.map(async (setting) => {
-        try {
-          const characteristic = await service.getCharacteristic(settingCharacteristicUuid(setting.id));
-          return { ...setting, value: readU16(await characteristic.readValue()) };
-        } catch {
-          return setting;
-        }
-      })
-    );
+  private async readSettingValues(service?: BluetoothRemoteGATTService): Promise<Map<number, number>> {
+    const values = new Map<number, number>();
+    if (!service) return values;
+    for (const id of BLE_SETTING_IDS) {
+      try {
+        values.set(id, readU16(await (await service.getCharacteristic(settingCharacteristicUuid(id))).readValue()));
+      } catch { /* Reported to the user as an unavailable setting. */ }
+    }
     return values;
   }
 }

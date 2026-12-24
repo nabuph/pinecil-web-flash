@@ -10,7 +10,7 @@
   /* foreground */
   --fg:           #ededed;
   --fg-muted:     #a1a1a1;
-  --fg-subtle:    #666666;
+  --fg-subtle:    #939393;
 
   /* borders */
   --border:       #1f1f1f;
@@ -72,7 +72,7 @@ html[data-theme="light"] {
 
   --fg:           #0a0a0a;
   --fg-muted:     #737373;
-  --fg-subtle:    #a1a1a1;
+  --fg-subtle:    #707070;
 
   --border:       #e4e4e7;
   --border-raised:#d4d4d8;
@@ -172,6 +172,11 @@ a {
   gap: 10px;
   height: 66px;
   padding: 0 16px;
+}
+
+.sidebar-brand .theme-switch {
+  display: none;
+  margin-left: auto;
 }
 
 .sidebar-brand-icon {
@@ -1324,16 +1329,7 @@ input[type="checkbox"] {
   cursor: grabbing;
 }
 
-.pixel-grid {
-  display: grid;
-  grid-template-columns: repeat(96, 1fr);
-  grid-template-rows: repeat(16, 1fr);
-  width: 100%;
-  height: 100%;
-}
-
-.pixel-grid i { display: block; background: #050505; }
-.pixel-grid i[data-on="true"] { background: #e8e8e8; }
+.pixel-preview { display: block; width: 100%; height: 100%; image-rendering: pixelated; }
 
 .logo-controls {
   display: grid;
@@ -1644,7 +1640,7 @@ input[type="checkbox"] {
 
 .telemetry-chart-inline .telemetry-chart-axis,
 .telemetry-chart-inline .telemetry-chart-axis-scale {
-  font-size: 9px;
+  font-size: 11px;
 }
 
 .telemetry-chart-inline .telemetry-chart-axis-scale {
@@ -1652,7 +1648,7 @@ input[type="checkbox"] {
 }
 
 .telemetry-chart-inline .telemetry-chart-axis-unit {
-  font-size: 9px;
+  font-size: 11px;
 }
 
 .telemetry-chart-inline .telemetry-chart-axis-x {
@@ -1751,6 +1747,22 @@ input[type="checkbox"] {
   min-width: 0;
   word-break: normal;
 }
+
+.setting-number-field {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.setting-range {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--fg-muted);
+}
+
+.setting-range[data-invalid="true"] { color: var(--danger); font-weight: 600; }
+.setting-select { width: auto; max-width: 100%; }
 
 .settings-row-meta {
   display: inline-flex;
@@ -1917,18 +1929,21 @@ input[type="checkbox"] {
     color var(--dur-base) linear;
 }
 
-.segmented-option[aria-pressed="true"] {
+.segmented-option[aria-checked="true"],
+.segmented-option[data-selected="true"] {
   background: var(--accent-dim);
   border-color: color-mix(in srgb, var(--accent) 30%, transparent);
   color: var(--accent);
 }
 
-.segmented-option:disabled {
+.segmented-option:disabled,
+.segmented-option[data-disabled="true"] {
   cursor: not-allowed;
   opacity: 0.5;
 }
 
-.segmented-option:disabled[aria-pressed="true"] {
+.segmented-option:disabled[aria-checked="true"],
+.segmented-option[data-disabled="true"][data-selected="true"] {
   background: var(--bg-overlay);
   border-color: var(--border-raised);
   color: var(--fg-muted);
@@ -2021,6 +2036,10 @@ input[type="checkbox"] {
     flex: 0 0 auto;
     height: 52px;
     padding: 12px 14px;
+  }
+
+  .sidebar-brand .theme-switch {
+    display: flex;
   }
 
   .sidebar-nav {
@@ -2206,4 +2225,26 @@ input[type="checkbox"] {
   .activity-progress-wrap {
     width: 100%;
   }
+}
+
+/* Readable status text and compact controls share the existing color tokens. */
+.sidebar-device-meta, .mobile-device-meta, .logo-preview-note,
+.activity-bar-toggle, .activity-phase, .activity-progress-label, .setting-unit {
+  font-size: 12px;
+}
+.logo-preview-note { color: var(--fg-subtle); margin-top: 6px; }
+.telemetry-status { color: var(--fg-muted); font-size: 12px; margin-bottom: 12px; }
+.telemetry-status[data-stale="true"], .setting-unavailable { color: var(--warning); }
+.flash-action-bar { flex-wrap: wrap; }
+.settings-save-status, .action-help { flex: 1 0 100%; color: var(--fg-muted); font-size: 13px; }
+.segmented-option { position: relative; display: inline-flex; align-items: center; justify-content: center; }
+.segmented-option input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.segmented-option:focus-within, .logo-screen:focus-visible, .activity-toggle:focus-visible,
+.drop-zone:focus-within, .file-pick:focus-within {
+  outline: 2px solid var(--accent); outline-offset: 3px;
+}
+.activity-toggle { background: none; border: 0; padding: 8px 0; cursor: pointer; border-radius: var(--r-xs); }
+.activity-bar-main { cursor: default; }
+@media (max-width: 580px) {
+  .mobile-connection-actions { flex-wrap: wrap; }
 }

@@ -8,6 +8,7 @@ export function FirmwarePanel({
   busy,
   channelReleases,
   flashReady,
+  unavailableReason,
   language,
   languages,
   onChannel,
@@ -26,6 +27,7 @@ export function FirmwarePanel({
   busy: boolean;
   channelReleases: FirmwareRelease[];
   flashReady: boolean;
+  unavailableReason?: string;
   language: string;
   languages: LanguageOption[];
   onChannel(channel: ReleaseChannel): void;
@@ -93,6 +95,7 @@ export function FirmwarePanel({
                 onChange={(e) => onRelease(e.target.value)}
                 value={selectedReleaseTag}
               >
+                {!channelReleases.length ? <option value="">No releases available</option> : null}
                 {channelReleases.map((r) => (
                   <option value={r.tag} key={r.tag}>
                     {r.tag}{r.channel === "prerelease" ? " (beta)" : ""}
@@ -137,6 +140,7 @@ export function FirmwarePanel({
       </SafetyChecklist>
 
       <div className="flash-action-bar">
+        {unavailableReason ? <p className="action-help" role="status">{unavailableReason}</p> : null}
         <button
           className="btn btn-primary"
           disabled={!flashReady || busy}

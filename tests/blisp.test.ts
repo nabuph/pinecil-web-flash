@@ -23,8 +23,6 @@ import type { FlashInput, FlashProgress } from "@/lib/types";
 describe("BLISP helpers", () => {
   afterEach(() => {
     vi.restoreAllMocks();
-    WebSerialBlispFlasher.onLog = () => undefined;
-    WebSerialBlispFlasher.onWillReset = () => undefined;
     Object.defineProperty(navigator, "serial", {
       configurable: true,
       value: undefined
@@ -498,7 +496,8 @@ describe("BLISP helpers", () => {
     };
     const requestPort = vi.fn(async () => chosenPort);
     const onLog = vi.fn();
-    WebSerialBlispFlasher.onLog = onLog;
+    const flasher = new WebSerialBlispFlasher();
+    flasher.onLog = onLog;
     Object.defineProperty(navigator, "serial", {
       configurable: true,
       value: {
@@ -507,7 +506,7 @@ describe("BLISP helpers", () => {
       }
     });
 
-    const target = await new WebSerialBlispFlasher().connect();
+    const target = await flasher.connect();
 
     expect(target.transport).toBe("webserial-blisp");
     expect(requestPort).toHaveBeenCalledOnce();
@@ -547,7 +546,8 @@ describe("BLISP helpers", () => {
     };
     const requestPort = vi.fn(async () => chosenPort);
     const onLog = vi.fn();
-    WebSerialBlispFlasher.onLog = onLog;
+    const flasher = new WebSerialBlispFlasher();
+    flasher.onLog = onLog;
     Object.defineProperty(navigator, "serial", {
       configurable: true,
       value: {
@@ -556,7 +556,7 @@ describe("BLISP helpers", () => {
       }
     });
 
-    const target = await new WebSerialBlispFlasher().connect();
+    const target = await flasher.connect();
 
     expect(target.transport).toBe("webserial-blisp");
     expect(requestPort).toHaveBeenCalledOnce();
