@@ -177,7 +177,7 @@ describe("AppShell connection actions", () => {
     expect(screen.queryByText("Chromium-based browser required")).not.toBeInTheDocument();
   });
 
-  it("requires applying staged edits before saving and clears the pending state after save", async () => {
+  it("applies first and saves later, then clears the pending state after save", async () => {
     render(<AppShell />);
     fireEvent.click(screen.getByRole("button", { name: "Bluetooth demo" }));
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
@@ -185,13 +185,54 @@ describe("AppShell connection actions", () => {
     const save = screen.getByRole("button", { name: "Save to flash" });
     expect(save).toBeDisabled();
     fireEvent.change(input, { target: { value: "330" } });
-    expect(save).toBeDisabled();
+    expect(save).toHaveTextContent("Apply and save");
+    expect(screen.getByText("1 change not applied yet.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Apply (1)" }));
+    await waitFor(() => expect(save).toHaveTextContent("Save to flash"));
     await waitFor(() => expect(save).toBeEnabled());
     expect(screen.getByText(/Changes applied. Save to keep/)).toBeInTheDocument();
     fireEvent.click(save);
     await waitFor(() => expect(save).toBeDisabled());
     expect(screen.getByText("No pending changes.")).toBeInTheDocument();
+  });
+
+  it("applies and saves staged edits in one step", async () => {
+    render(<AppShell />);
+    fireEvent.click(screen.getByRole("button", { name: "Bluetooth demo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    fireEvent.change(screen.getByRole("spinbutton", { name: "Soldering temperature" }), { target: { value: "330" } });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Apply and save" })); });
+    expect(screen.getByText("No pending changes.")).toBeInTheDocument();
+    expect(screen.getByText("Bluetooth settings saved to device flash.")).toBeInTheDocument();
+  });
+
+  it("asks before disconnecting with settings that would be lost", async () => {
+    render(<AppShell />);
+    fireEvent.click(screen.getByRole("button", { name: "Bluetooth demo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    fireEvent.change(screen.getByRole("spinbutton", { name: "Soldering temperature" }), { target: { value: "330" } });
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    expect(screen.getByRole("dialog", { name: "Disconnect without saving?" })).toHaveTextContent("1 setting change has not been applied");
+    fireEvent.click(screen.getByRole("button", { name: "Stay connected" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("spinbutton", { name: "Soldering temperature" })).toHaveValue(330);
+
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Apply (1)" })); });
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("not saved to flash");
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect anyway" }));
+    expect(screen.getByRole("heading", { name: "Connect a Pinecil" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("reports a failed Bluetooth connection as failed", async () => {
+    const requestDevice = vi.fn(async () => { throw new Error("GATT server unavailable"); });
+    Object.defineProperty(navigator, "bluetooth", { configurable: true, value: { requestDevice } });
+    render(<AppShell />);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Connect Bluetooth" })); });
+    expect(requestDevice).toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Activity Connection failed" })).toBeInTheDocument();
+    expect(screen.queryByText("Device detected")).not.toBeInTheDocument();
   });
 
   it("refuses temperatures the iron cannot use in either unit", async () => {

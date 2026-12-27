@@ -76,6 +76,8 @@ export function LogoStudio({
   const canPanImage = canEditImage && !disabled;
 
   const clampPan = (value: number) => Math.min(1, Math.max(-1, value));
+  // Neither a ready-made .dfu nor the restore file has an image to show or edit.
+  const fileOnly = Boolean(logoDfuFile || generatedLogo?.isErase);
   const zoomValue = imagePan.zoom ?? 1;
   const restoreDefaultHelpId = "restore-default-boot-logo-help";
   const restoreDefaultHelp = "Creates a .dfu file that removes the custom boot logo, so the iron shows the firmware default again.";
@@ -142,7 +144,7 @@ export function LogoStudio({
                 className="logo-screen"
                 role="img"
                 tabIndex={canPanImage ? 0 : undefined}
-                aria-describedby="logo-position-help"
+                aria-describedby={fileOnly ? undefined : "logo-position-help"}
                 onKeyDown={(event) => {
                   if (!canPanImage) return;
                   const step = event.shiftKey ? 0.2 : 0.05;
@@ -197,17 +199,19 @@ export function LogoStudio({
                 }}
                 title={canPanImage ? "Drag to reposition. Use Zoom to crop in before dragging horizontally or vertically." : undefined}
               >
-                {generatedLogo ? <PixelPreview height={generatedLogo.height} pixels={generatedLogo.pixels} width={generatedLogo.width} /> : <span>PINE64</span>}
+                {logoDfuFile ? <span className="logo-screen-note">No preview for .dfu files</span>
+                  : generatedLogo?.isErase ? <span className="logo-screen-note">Default logo</span>
+                  : generatedLogo ? <PixelPreview height={generatedLogo.height} pixels={generatedLogo.pixels} width={generatedLogo.width} /> : <span>PINE64</span>}
               </div>
               <p className="logo-preview-note">
-                {generatedLogo?.formatNote ?? "96×16 monochrome preview"}
+                {logoDfuFile ? <>Ready to flash: <strong>{logoDfuFile.name}</strong></> : generatedLogo?.formatNote ?? "96×16 monochrome preview"}
               </p>
-              <p className="logo-preview-note" id="logo-position-help">Drag or use arrow keys to position. Home centers the image.</p>
+              {fileOnly ? null : <p className="logo-preview-note" id="logo-position-help">Drag or use arrow keys to position. Home centers the image.</p>}
               <div className="logo-controls">
                 <label className="logo-controls-label">
                   Threshold
                   <input
-                    disabled={disabled}
+                    disabled={disabled || fileOnly}
                     max={240}
                     min={16}
                     onChange={(e) => onThreshold(Number(e.target.value))}
@@ -230,7 +234,7 @@ export function LogoStudio({
                 <label className="logo-controls-toggle">
                   <input
                     checked={invert}
-                    disabled={disabled}
+                    disabled={disabled || fileOnly}
                     onChange={(e) => onInvert(e.target.checked)}
                     type="checkbox"
                   />

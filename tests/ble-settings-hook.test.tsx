@@ -25,7 +25,9 @@ it("reconciles confirmed and uncertain writes before allowing persistence", asyn
     result.current.updateBleDraft(result.current.bleDrafts[0], 330);
     result.current.updateBleDraft(result.current.bleDrafts[1], 160);
   });
-  await act(async () => result.current.applyBleDrafts());
+  // A failed apply must never go on to save.
+  await act(async () => result.current.applyBleDrafts(true));
+  expect(saveSettings).not.toHaveBeenCalled();
   expect(result.current.bleDrafts[0]).toMatchObject({ value: 330, originalValue: 330, dirty: false });
   expect(result.current.bleDrafts[1]).toMatchObject({ value: undefined, draftValue: 160, writable: false, dirty: true });
   expect(result.current.bleUnsaved).toBe(true);

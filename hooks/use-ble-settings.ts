@@ -52,7 +52,22 @@ export function useBleSettings({ bleSnapshot, setBleSnapshot, bleRef, bleDemo, b
     if (uncertainId !== undefined) setBleNeedsRefresh(true);
   }, [setBleSnapshot]);
 
-  const applyBleDrafts = useCallback(async () => {
+  const persist = useCallback(async (client: PinecilBleClient | undefined) => {
+    setStatus("saving");
+    setPhase("flash");
+    setProgress(35);
+    if (!bleDemo) {
+      if (!client) throw new Error("Connect over Bluetooth before saving settings.");
+      await client.saveSettings();
+      if (bleRef.current !== client) return;
+    }
+    setBleUnsaved(false);
+    setPhase("done");
+    setProgress(100);
+    addLog("OK", "Bluetooth settings saved to device flash.");
+  }, [addLog, bleDemo, bleRef, setPhase, setProgress]);
+
+  const applyBleDrafts = useCallback(async (thenSave = false) => {
     if (busy || bleNeedsRefresh) return;
     const dirty = bleDrafts.filter((draft) => draft.dirty);
     if (!dirty.length) return;
@@ -70,9 +85,13 @@ export function useBleSettings({ bleSnapshot, setBleSnapshot, bleRef, bleDemo, b
         : await client!.writeSettingDrafts(bleDrafts);
       if (!bleDemo && bleRef.current !== client) return;
       reconcileBleWrites(applied);
+      addLog("OK", `Applied ${applied.length} Bluetooth setting change(s).${thenSave ? "" : " Save to flash to keep them after reboot."}`);
+      if (thenSave) {
+        await persist(client);
+        return;
+      }
       setPhase("done");
       setProgress(100);
-      addLog("OK", `Applied ${applied.length} Bluetooth setting change(s). Save to flash to keep them after reboot.`);
     } catch (error) {
       if (!bleDemo && bleRef.current !== client) return;
       if (error instanceof BleWriteError) reconcileBleWrites(error.applied, error.uncertainId);
@@ -84,7 +103,7 @@ export function useBleSettings({ bleSnapshot, setBleSnapshot, bleRef, bleDemo, b
     } finally {
       if (run === revision.current) setStatus("idle");
     }
-  }, [addLog, bleDemo, bleDrafts, bleNeedsRefresh, bleRef, busy, reconcileBleWrites, setPhase, setProgress]);
+  }, [addLog, bleDemo, bleDrafts, bleNeedsRefresh, bleRef, busy, persist, reconcileBleWrites, setPhase, setProgress]);
 
   const deviceName = bleSnapshot?.deviceName;
   const refreshBleSettings = useCallback(async () => {
@@ -112,20 +131,9 @@ export function useBleSettings({ bleSnapshot, setBleSnapshot, bleRef, bleDemo, b
     if (busy || !bleUnsaved || bleNeedsRefresh || bleDrafts.some((draft) => draft.dirty)) return;
     const client = bleRef.current;
     const run = revision.current;
-    setStatus("saving");
     setBleSettingsError(undefined);
-    setPhase("flash");
-    setProgress(35);
     try {
-      if (!bleDemo) {
-        if (!client) throw new Error("Connect over Bluetooth before saving settings.");
-        await client.saveSettings();
-        if (bleRef.current !== client) return;
-      }
-      setBleUnsaved(false);
-      setPhase("done");
-      setProgress(100);
-      addLog("OK", "Bluetooth settings saved to device flash.");
+      await persist(client);
     } catch (error) {
       if (!bleDemo && bleRef.current !== client) return;
       const message = error instanceof Error ? error.message : "Unable to save Bluetooth settings.";
@@ -135,7 +143,7 @@ export function useBleSettings({ bleSnapshot, setBleSnapshot, bleRef, bleDemo, b
     } finally {
       if (run === revision.current) setStatus("idle");
     }
-  }, [addLog, bleDemo, bleDrafts, bleNeedsRefresh, bleRef, bleUnsaved, busy, setPhase, setProgress]);
+  }, [addLog, bleDemo, bleDrafts, bleNeedsRefresh, bleRef, bleUnsaved, busy, persist, setPhase]);
 
   return { bleDrafts, bleUnsaved, bleNeedsRefresh, bleSettingsError, resetBleSettings,
     updateBleDraft, applyBleDrafts, refreshBleSettings, saveBle, pending: status !== "idle" };
