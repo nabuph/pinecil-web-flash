@@ -60,6 +60,8 @@
   --footer-panel-h: 210px;
   --activity-bar-h: 44px;
   --bottom-dock-inset: 24px;
+  /* Space a dock pinned to the bottom of the page takes up; mobile only. */
+  --activity-dock-h: 0px;
 }
 
 /* ── Tokens: light ────────────────────────────────────────────────────────── */
@@ -71,8 +73,9 @@ html[data-theme="light"] {
   --bg-overlay:   #f4f4f5;
 
   --fg:           #0a0a0a;
-  --fg-muted:     #737373;
-  --fg-subtle:    #707070;
+  /* Text colors stay at 4.5:1 or better on every surface and tint. */
+  --fg-muted:     #5c5c5c;
+  --fg-subtle:    #666666;
 
   --border:       #e4e4e7;
   --border-raised:#d4d4d8;
@@ -81,13 +84,13 @@ html[data-theme="light"] {
   --accent-dim:   rgba(41, 105, 177, 0.08);
   --accent-fg:    #ffffff;
 
-  --success:      #16a34a;
+  --success:      #147a3a;
   --success-dim:  rgba(22, 163, 74, 0.08);
-  --warning:      #d97706;
+  --warning:      #a34a07;
   --warning-dim:  rgba(217, 119, 6, 0.08);
-  --danger:       #dc2626;
+  --danger:       #c81e1e;
   --danger-dim:   rgba(220, 38, 38, 0.08);
-  --info:         #2563eb;
+  --info:         #1d4ed8;
   --info-dim:     rgba(37, 99, 235, 0.08);
 
   --shadow-sm:    0 1px 3px rgba(0,0,0,.08), 0 1px 2px rgba(0,0,0,.06);
@@ -352,6 +355,11 @@ a {
   --pulse-color: var(--danger);
 }
 
+.sidebar-device-name[data-connected="restarted"] .sidebar-connection-indicator,
+.mobile-device-name[data-connected="restarted"] .sidebar-connection-indicator {
+  --pulse-color: var(--fg-subtle);
+}
+
 .sidebar-connection-dot {
   position: relative;
   width: 8px;
@@ -484,7 +492,8 @@ a {
   background: var(--bg);
 }
 
-.mobile-connection-header {
+.mobile-connection-header,
+.mobile-footer {
   display: none;
 }
 
@@ -715,6 +724,19 @@ a {
   background: var(--bg-raised);
   color: var(--fg-muted);
 }
+
+.activity-failure {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 16px 12px;
+  color: var(--danger);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.activity-failure .btn { flex-shrink: 0; }
 
 .activity-expanded {
   border-top: 1px solid transparent;
@@ -1240,6 +1262,51 @@ input[type="checkbox"] {
   padding-top: 4px;
 }
 
+/* Pinned while there is something to apply or save. */
+.settings-action-bar[data-pending="true"] {
+  position: sticky;
+  bottom: var(--activity-dock-h);
+  z-index: 4;
+  padding-block: 12px;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.settings-action-bar .callout { flex: 1 0 100%; }
+
+/* ── Flash result ─────────────────────────────────────────────────────────── */
+.flash-result {
+  max-width: 800px;
+  margin: 0 auto;
+  padding: 40px 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+}
+
+.flash-result-icon { color: var(--success); }
+.flash-result h2 { font-size: 18px; font-weight: 600; letter-spacing: -0.02em; }
+.flash-result p { max-width: 52ch; color: var(--fg-muted); font-size: 13px; overflow-wrap: anywhere; }
+.flash-result .btn { margin-top: 12px; }
+
+/* ── Confirm dialog ───────────────────────────────────────────────────────── */
+.confirm-dialog {
+  width: min(420px, calc(100vw - 32px));
+  margin: auto;
+  padding: 20px;
+  border: 1px solid var(--border-raised);
+  border-radius: var(--r-xl);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-lg);
+  color: var(--fg);
+}
+
+.confirm-dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
+.confirm-dialog h2 { font-size: 16px; font-weight: 600; }
+.confirm-dialog p { margin: 6px 0 18px; color: var(--fg-muted); font-size: 13px; }
+
 /* ── Firmware panel specifics ────────────────────────────────────────────── */
 .firmware-grid {
   display: grid;
@@ -1328,6 +1395,8 @@ input[type="checkbox"] {
 .logo-screen[data-pannable="true"]:active {
   cursor: grabbing;
 }
+
+.logo-screen-note { font-size: 13px; letter-spacing: 0; }
 
 .pixel-preview { display: block; width: 100%; height: 100%; image-rendering: pixelated; }
 
@@ -2010,7 +2079,31 @@ input[type="checkbox"] {
 @media (max-width: 880px) {
   :root {
     --bottom-dock-inset: 16px;
+    --activity-dock-h: calc(var(--activity-bar-h) + 18px + env(safe-area-inset-bottom, 0px));
   }
+
+  /* Keep focused controls clear of the pinned header and activity bar. */
+  html {
+    scroll-padding-block: 120px calc(var(--activity-dock-h) + 16px);
+  }
+
+  .activity-panel-outer {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    padding: 8px var(--bottom-dock-inset) calc(8px + env(safe-area-inset-bottom, 0px));
+    background: var(--bg);
+  }
+
+  .mobile-footer {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 16px 16px;
+  }
+
+  .mobile-footer .sidebar-footer-links { gap: 0 16px; }
+  .mobile-footer .sidebar-footer-links a { padding: 12px 0; }
 
   .app-layout {
     flex-direction: column;
@@ -2126,8 +2219,7 @@ input[type="checkbox"] {
 @media (max-width: 580px) {
   .main-content { padding: 16px; }
 
-  /* Collapse the sidebar mode nav to icons-only on narrow screens so all
-     four modes stay visible without overflow. */
+  /* Stack each label under its icon so all four modes fit side by side. */
   .sidebar-nav {
     flex-wrap: nowrap;
     gap: 4px;
@@ -2136,11 +2228,12 @@ input[type="checkbox"] {
     flex: 1;
     min-width: 0;
     justify-content: center;
-    padding: 0 6px;
-    gap: 0;
-  }
-  .sidebar-nav-label {
-    display: none;
+    flex-direction: column;
+    gap: 3px;
+    min-height: 48px;
+    padding: 4px 2px;
+    font-size: 11px;
+    white-space: nowrap;
   }
 
   .mobile-connection-header {
@@ -2209,22 +2302,7 @@ input[type="checkbox"] {
     align-items: stretch;
   }
 
-  .activity-bar {
-    flex-wrap: wrap;
-    height: auto;
-    padding: 8px 12px;
-    gap: 8px;
-  }
-
-  .activity-bar-main {
-    flex-wrap: wrap;
-    height: auto;
-    gap: 8px;
-  }
-
-  .activity-progress-wrap {
-    width: 100%;
-  }
+  .activity-bar { padding: 0 12px; }
 }
 
 /* Readable status text and compact controls share the existing color tokens. */
@@ -2245,6 +2323,40 @@ input[type="checkbox"] {
 }
 .activity-toggle { background: none; border: 0; padding: 8px 0; cursor: pointer; border-radius: var(--r-xs); }
 .activity-bar-main { cursor: default; }
+/* The flashing notice sits directly above the workspace. */
+.main-content > .callout { max-width: 800px; margin: 0 auto 20px; }
+
 @media (max-width: 580px) {
   .mobile-connection-actions { flex-wrap: wrap; }
+
+  /* Side by side, so the pinned bar leaves room for the settings. */
+  .settings-action-bar { flex-direction: row; }
+  .settings-action-bar .btn { flex: 1; padding: 0 10px; }
+
+  /* Span the row; opening from the icon would run off the screen. */
+  .telemetry-secondary-row { position: relative; }
+  .telemetry-field-help { position: static; }
+  .telemetry-field-help .tooltip-bubble,
+  .telemetry-secondary-group:nth-child(even) .telemetry-field-help .tooltip-bubble {
+    left: 12px;
+    right: 12px;
+    bottom: calc(100% - 4px);
+    width: auto;
+  }
+}
+
+/* Finger-sized controls on touch screens and collapsed layouts. */
+@media (max-width: 880px), (pointer: coarse) {
+  .btn, .btn-sm, .btn-compact, .file-pick, .input, .select { min-height: 44px; }
+  .btn-icon { min-width: 44px; }
+  .activity-clear-button { min-height: 32px; }
+  .activity-toggle { min-height: 44px; }
+  .sidebar-nav-item { min-height: 44px; }
+  .theme-switch button { width: 36px; height: 36px; }
+  .segmented-option { min-width: 48px; height: 36px; padding: 0 12px; font-size: 12px; }
+  .icon-help, .telemetry-field-help .icon-help { width: 36px; height: 36px; }
+  .telemetry-field-help { margin-block: -6px; }
+  .safety-item { min-height: 44px; }
+  input[type="checkbox"] { width: 18px; height: 18px; }
+  .logo-controls-toggle { min-height: 44px; padding-bottom: 0; }
 }

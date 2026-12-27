@@ -1,7 +1,7 @@
 "use client";
 
 import { Bluetooth, Cpu, FileImage, Loader2, Moon, Monitor, RefreshCw, SlidersHorizontal, Sun, Unplug } from "lucide-react";
-import type { ElementType } from "react";
+import type { ElementType, ReactNode } from "react";
 import { Pine64Logo } from "@/components/pine64-logo";
 import type { FlashTarget } from "@/lib/types";
 
@@ -42,6 +42,7 @@ export function Sidebar({
   onReadInstalledVersion,
   onTheme,
   readingInstalledVersion,
+  restarted = false,
   target,
   theme
 }: {
@@ -63,6 +64,8 @@ export function Sidebar({
   onReadInstalledVersion?(): void;
   onTheme(t: ThemePreference): void;
   readingInstalledVersion?: boolean;
+  // The iron left flash mode because a flash finished.
+  restarted?: boolean;
   target?: FlashTarget;
   theme: ThemePreference;
 }) {
@@ -73,7 +76,7 @@ export function Sidebar({
   const transportLabel = usbConnected ? "USB" : bluetoothConnected ? "Bluetooth" : undefined;
   const displayName = model && transportLabel
     ? `Pinecil ${model.toUpperCase()} connected via ${transportLabel}`
-    : "No device connected";
+    : restarted ? "Pinecil left flash mode" : "No device connected";
   const modeLine = connected ? (target?.bootloader ? "Flash mode" : "Normal mode") : undefined;
   const firmwareLine = firmwareVersion ? `Firmware ${firmwareVersion}` : undefined;
   const bootRomLine = bootRomVersion ? `Boot ROM ${bootRomVersion}` : undefined;
@@ -120,7 +123,7 @@ export function Sidebar({
       {/* Device section */}
       <div className="sidebar-device">
         <div className="sidebar-device-info">
-          <div className="sidebar-device-name" data-connected={connected ? "true" : "false"}>
+          <div className="sidebar-device-name" data-connected={connected ? "true" : restarted ? "restarted" : "false"}>
             <span className="sidebar-connection-indicator" aria-hidden="true">
               <span className="sidebar-connection-dot" />
             </span>
@@ -163,21 +166,30 @@ export function Sidebar({
       </div>
       </div>
 
-      <footer className="sidebar-footer">
-        <p className="sidebar-footer-tagline">Open. Friendly. Community Driven.</p>
-        <p className="sidebar-footer-disclaimer">
-          This project is not official, administered by, or endorsed by PINE64.
-        </p>
-        <nav className="sidebar-footer-links" aria-label="Project links">
-          {footerLinks.map((link) => (
-            <a href={link.href} key={link.href} rel="noreferrer" target="_blank">
-              {link.label}
-            </a>
-          ))}
-        </nav>
+      <ProjectFooter className="sidebar-footer">
         <ThemeSwitch onTheme={onTheme} theme={theme} />
-      </footer>
+      </ProjectFooter>
     </aside>
+  );
+}
+
+// Shown in the sidebar, or below the page content where the sidebar collapses.
+export function ProjectFooter({ children, className }: { children?: ReactNode; className: string }) {
+  return (
+    <footer className={className}>
+      <p className="sidebar-footer-tagline">Open. Friendly. Community Driven.</p>
+      <p className="sidebar-footer-disclaimer">
+        This project is not official, administered by, or endorsed by PINE64.
+      </p>
+      <nav className="sidebar-footer-links" aria-label="Project links">
+        {footerLinks.map((link) => (
+          <a href={link.href} key={link.href} rel="noreferrer" target="_blank">
+            {link.label}
+          </a>
+        ))}
+      </nav>
+      {children}
+    </footer>
   );
 }
 

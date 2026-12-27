@@ -23,9 +23,11 @@ import type {
 } from "@/lib/types";
 import { formatBytes, nowStamp } from "@/lib/utils/hash";
 import { AlertTriangle, Loader2, RefreshCw, Unplug } from "lucide-react";
-import { Sidebar, type Mode, type ModeAvailability } from "@/components/sidebar";
-import { ActivityLog, type LogLine } from "@/components/activity-log";
+import { ProjectFooter, Sidebar, type Mode, type ModeAvailability } from "@/components/sidebar";
+import { ActivityLog, type ActivityFailure, type LogLine } from "@/components/activity-log";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { FirmwarePanel } from "@/components/firmware-panel";
+import { FlashResultPanel, type FlashOutcome } from "@/components/flash-result";
 import { LogoStudio } from "@/components/logo-studio";
 import { BleWorkspace } from "@/components/ble-workspace";
 import { WorkspaceSplash } from "@/components/workspace-splash";
@@ -34,6 +36,8 @@ const initialLogs: LogLine[] = [
   { time: "--:--:--", level: "INFO", message: "Pinecil Web Flash loaded." },
   { time: "--:--:--", level: "WARN", message: "Use a Chromium desktop browser for WebUSB, Web Serial, and Web Bluetooth." }
 ];
+
+const unconfirmed = [false, false, false];
 
 // requestPort()/requestDevice() reject with NotFoundError or AbortError when
 // the user dismisses the picker without choosing anything. Treat those as
@@ -75,7 +79,10 @@ export function AppShell() {
   const [flashing, setFlashing] = useState(false);
   const [versionReadBusy, setVersionReadBusy] = useState(false);
   const [versionInfoRead, setVersionInfoRead] = useState(false);
-  const [confirmations, setConfirmations] = useState([false, false, false]);
+  const [confirmations, setConfirmations] = useState(unconfirmed);
+  const [flashOutcome, setFlashOutcome] = useState<FlashOutcome>();
+  const [failure, setFailure] = useState<Pick<ActivityFailure, "label" | "detail"> & { retry?: "firmware" | "bootLogo" }>();
+  const [confirmingDisconnect, setConfirmingDisconnect] = useState(false);
   const [prereleaseConfirmedFor, setPrereleaseConfirmedFor] = useState<string>();
   const [bleSnapshot, setBleSnapshot] = useState<BleSnapshot>();
   const [bleClient, setBleClient] = useState<PinecilBleClient>();
@@ -84,10 +91,20 @@ export function AppShell() {
   const { capable: browserCapable, ...browserSupport } = useBrowserSupport();
 
   const skipNextSelectionResetRef = useRef(false);
+  // True while the activity bar shows a running or failed flash, so that losing
+  // the cable does not wipe the reason.
+  const keepFlashStatusRef = useRef(false);
 
   const addLog = useCallback((level: LogLine["level"], message: string) => {
     setLogs((current) => [...current, { time: nowStamp(), level, message }].slice(-90));
   }, []);
+
+  const fail = useCallback((message: string, details?: typeof failure) => {
+    setFailure(details);
+    setPhase("fail");
+    setProgress(100);
+    addLog("ERROR", message);
+  }, [addLog]);
 
   const { backendRef, bleRef, preserveDoneOnDisconnectRef, disconnectListenerRef, attachBackend } = useHardwareSession(addLog);
 
@@ -128,6 +145,7 @@ export function AppShell() {
       return;
     }
     const bluetoothActive = Boolean(bleRef.current) || bleDemo;
+    keepFlashStatusRef.current = false;
     // Handlers also set the phase as they change the selection; this has the last word.
     setProgress(0);
     setPhase(target ? "select" : bluetoothActive ? "detect" : "connect");
@@ -143,6 +161,7 @@ export function AppShell() {
     setBleClient(undefined);
     setBleSnapshot(undefined);
     setBleDemo(false);
+    setConfirmingDisconnect(false);
     resetBleSettings();
   }, [addLog, bleRef, resetBleSettings]);
 
@@ -156,6 +175,8 @@ export function AppShell() {
     }
     setVersionInfoRead(false);
     setTarget(undefined);
+    // The checks describe one physical connection.
+    setConfirmations(unconfirmed);
     resetLogo();
   }, [addLog, backendRef, resetLogo]);
 
@@ -179,6 +200,7 @@ export function AppShell() {
   );
 
   const connectDemo = useCallback(() => {
+    setFlashOutcome(undefined);
     clearUsbState();
     clearBluetoothState();
     const demoTarget: FlashTarget = {
@@ -246,6 +268,7 @@ export function AppShell() {
   }, [addLog, attachBackend, backendRef, clearBluetoothState]);
 
   const disconnectTarget = useCallback(async () => {
+    setFlashOutcome(undefined);
     clearUsbState();
     clearBluetoothState();
     setMode(undefined);
@@ -263,6 +286,12 @@ export function AppShell() {
         skipNextSelectionResetRef.current = true;
         clearUsbState();
         addLog("INFO", "Device reset after flashing.");
+        return;
+      }
+      if (keepFlashStatusRef.current) {
+        keepFlashStatusRef.current = false;
+        skipNextSelectionResetRef.current = true;
+        clearUsbState();
         return;
       }
       void disconnectTarget();
@@ -305,6 +334,9 @@ export function AppShell() {
     // A previous successful reset may still have a short disconnect grace
     // window. A new operation must never inherit it.
     preserveDoneOnDisconnectRef.current = false;
+    keepFlashStatusRef.current = true;
+    setFailure(undefined);
+    setFlashOutcome(undefined);
     setBusy(true);
     setFlashing(true);
     const backend = backendRef.current;
@@ -323,8 +355,14 @@ export function AppShell() {
             : current
         ));
       }
+      keepFlashStatusRef.current = false;
       setPhase("done");
       setProgress(100);
+      setFlashOutcome(kind === "firmware"
+        ? { title: "Firmware installed", detail: `IronOS ${result.installedFirmwareVersion ?? prepared.releaseTag} (${prepared.language}) was written to your Pinecil.` }
+        : generatedLogo?.isErase
+          ? { title: "Default boot logo restored", detail: "The custom boot logo was removed from your Pinecil." }
+          : { title: "Boot logo installed", detail: `${prepared.fileName} was written to your Pinecil.` });
       addLog("OK", result.message);
       window.setTimeout(() => {
         preserveDoneOnDisconnectRef.current = false;
@@ -332,14 +370,12 @@ export function AppShell() {
     } catch (err) {
       const message = err instanceof Error ? err.message : "Flash failed.";
       preserveDoneOnDisconnectRef.current = false;
-      setPhase("fail");
-      setProgress(100);
-      addLog("ERROR", message);
+      fail(message, { label: "Flash failed", detail: message, retry: kind });
     } finally {
       setFlashing(false);
       setBusy(false);
     }
-  }, [addLog, backendRef, busy, logoBusy, flashReady, firmwareUnavailable, prepareFirmwareForTarget, prepareLogoForTarget, prereleaseConfirmed, preserveDoneOnDisconnectRef, safetyReady, selectedRelease?.channel, setProgressFromEvent, target]);
+  }, [addLog, backendRef, busy, fail, generatedLogo, logoBusy, flashReady, firmwareUnavailable, prepareFirmwareForTarget, prepareLogoForTarget, prereleaseConfirmed, preserveDoneOnDisconnectRef, safetyReady, selectedRelease?.channel, setProgressFromEvent, target]);
 
   const downloadLogo = useCallback(() => {
     if (!generatedLogo) return;
@@ -387,22 +423,24 @@ export function AppShell() {
 
   const connectUsbOnly = useCallback(async () => {
     setBusy(true);
+    setFailure(undefined);
     setPhase("connect");
     setProgress(0);
     try {
       await connectUsb();
     } catch (err) {
       if (!isUserCancellation(err)) {
-        addLog("ERROR", err instanceof Error ? err.message : "USB connection failed.");
+        fail(err instanceof Error ? err.message : "USB connection failed.", { label: "Connection failed" });
       }
     } finally {
       setBusy(false);
     }
-  }, [addLog, connectUsb]);
+  }, [connectUsb, fail]);
 
   const connectBluetoothOnly = useCallback(async () => {
     setBusy(true);
-    setPhase("detect");
+    setFailure(undefined);
+    setPhase("connect");
     setProgress(0);
     try {
       await connectBluetooth();
@@ -412,12 +450,12 @@ export function AppShell() {
       if (isUserCancellation(err)) {
         setPhase(target ? "select" : "connect");
       } else {
-        addLog("ERROR", err instanceof Error ? err.message : "Bluetooth connection failed.");
+        fail(err instanceof Error ? err.message : "Bluetooth connection failed.", { label: "Connection failed" });
       }
     } finally {
       setBusy(false);
     }
-  }, [addLog, bleRef, connectBluetooth, target]);
+  }, [bleRef, connectBluetooth, fail, target]);
 
   const connectPinecil = useCallback(async () => {
     await connectUsbOnly();
@@ -436,6 +474,8 @@ export function AppShell() {
     preserveDoneOnDisconnectRef.current = false;
     setBusy(true);
     setVersionReadBusy(true);
+    keepFlashStatusRef.current = false;
+    setFailure(undefined);
     setPhase("detect");
     setProgress(0);
     addLog("INFO", "Reading installed firmware and boot ROM versions.");
@@ -462,14 +502,13 @@ export function AppShell() {
         if (bootRomVersion) addLog("OK", `Boot ROM ${bootRomVersion}.`);
       }
     } catch (err) {
-      setPhase("fail");
-      setProgress(100);
-      addLog("ERROR", err instanceof Error ? err.message : "Unable to read installed firmware version.");
+      const message = err instanceof Error ? err.message : "Unable to read installed firmware version.";
+      fail(message, { detail: message });
     } finally {
       setVersionReadBusy(false);
       setBusy(false);
     }
-  }, [addLog, backendRef, preserveDoneOnDisconnectRef, setProgressFromEvent, target]);
+  }, [addLog, backendRef, fail, preserveDoneOnDisconnectRef, setProgressFromEvent, target]);
 
   const connectBluetoothDemo = useCallback(() => {
     clearUsbState();
@@ -499,6 +538,8 @@ export function AppShell() {
   const unavailableReason = mode ? modeAvailability[mode] : undefined;
   const needsUsbForMode = mode === "firmware" || mode === "logo";
   const needsBluetoothForMode = mode === "ble" || mode === "ble-settings";
+  // The iron restarted after a flash, which is not the same as a lost connection.
+  const restarted = Boolean(flashOutcome) && !connected;
   const showSplash = !connected || Boolean(unavailableReason);
   const splashTitle = !connected ? "Connect a Pinecil" : "Page unavailable";
   const splashMessage = !connected
@@ -510,8 +551,26 @@ export function AppShell() {
       addLog("WARN", disabledReason);
       return;
     }
+    setFlashOutcome(undefined);
     setMode(nextMode);
   }, [addLog, modeAvailability]);
+  const dismissOutcome = useCallback(() => {
+    setFlashOutcome(undefined);
+    setProgress(0);
+    setPhase(target ? "select" : "connect");
+    if (!target) setMode(undefined);
+  }, [target]);
+
+  const stagedCount = bleDrafts.filter((draft) => draft.dirty).length;
+  const pendingSettings = stagedCount > 0 || bleUnsaved;
+  const requestDisconnect = useCallback(() => {
+    if (pendingSettings) setConfirmingDisconnect(true);
+    else void disconnectTarget();
+  }, [disconnectTarget, pendingSettings]);
+
+  const canRetryFlash = Boolean(target) && !busy && (failure?.retry === "firmware"
+    ? flashReady
+    : failure?.retry === "bootLogo" && safetyReady && !logoBusy && Boolean(generatedLogo || logoDfuFile));
   const modeHelp = target?.bootloader
     ? bluetoothConnected
       ? "USB flash mode is ready for flashing. Bluetooth may still be connected, but settings are changed in normal powered mode."
@@ -537,7 +596,7 @@ export function AppShell() {
   const mobileTransport = usbConnected ? "USB" : bluetoothConnected ? "Bluetooth" : undefined;
   const mobileDisplayName = mobileModel && mobileTransport
     ? `Pinecil ${mobileModel.toUpperCase()} connected via ${mobileTransport}`
-    : "No device connected";
+    : restarted ? "Pinecil left flash mode" : "No device connected";
   const mobileModeLine = connected
     ? [
         sidebarFirmwareVersion ? `Firmware ${sidebarFirmwareVersion}` : undefined,
@@ -557,7 +616,7 @@ export function AppShell() {
     !browserSupport.webBluetooth ? "Bluetooth telemetry and settings" : undefined
   ].filter(Boolean);
 
-  const workspaceStateKey = showSplash
+  const workspaceStateKey = flashOutcome ? "flash-result" : showSplash
     ? `splash-${connected ? "unavailable" : "disconnected"}-${needsUsbForMode ? "usb" : needsBluetoothForMode ? "ble" : "any"}`
     : connectionKind === "bluetooth" ? "workspace-bluetooth" : `workspace-${connectionKind ?? "none"}-${mode ?? "none"}`;
 
@@ -572,11 +631,12 @@ export function AppShell() {
         modeAvailability={modeAvailability}
         modeHelp={modeHelp}
         mode={mode}
-        onDisconnect={disconnectTarget}
+        onDisconnect={requestDisconnect}
         onMode={changeMode}
         onReadInstalledVersion={readInstalledVersion}
         onTheme={setTheme}
         readingInstalledVersion={versionReadBusy}
+        restarted={restarted}
         target={target}
         theme={theme}
       />
@@ -584,7 +644,7 @@ export function AppShell() {
       <div className="main">
         <header className="mobile-connection-header">
           <div className="mobile-connection-copy">
-            <div className="mobile-device-name" data-connected={connected ? "true" : "false"}>
+            <div className="mobile-device-name" data-connected={connected ? "true" : restarted ? "restarted" : "false"}>
               <span className="sidebar-connection-indicator" aria-hidden="true">
                 <span className="sidebar-connection-dot" />
               </span>
@@ -603,7 +663,7 @@ export function AppShell() {
               <button
                 className="btn btn-compact"
                 disabled={busy}
-                onClick={disconnectTarget}
+                onClick={requestDisconnect}
                 type="button"
               >
                 <Unplug size={13} />
@@ -633,8 +693,10 @@ export function AppShell() {
             </p>
           ) : null}
 
-          <div className="workspace-state fade-in" data-state={showSplash ? "splash" : "workspace"} key={workspaceStateKey}>
-            {showSplash ? (
+          <div className="workspace-state fade-in" data-state={flashOutcome ? "result" : showSplash ? "splash" : "workspace"} key={workspaceStateKey}>
+            {flashOutcome ? (
+              <FlashResultPanel onDone={dismissOutcome} outcome={flashOutcome} />
+            ) : showSplash ? (
               <WorkspaceSplash
                 busy={busy}
                 bluetoothConnectDisabled={bluetoothConnectDisabled}
@@ -707,7 +769,7 @@ export function AppShell() {
                     demo={bleDemo}
                     key={bleSessionId}
                     settings={{
-                      busy, drafts: bleDrafts, onApply: applyBleDrafts, onDraftChange: updateBleDraft, onSave: saveBle,
+                      busy, drafts: bleDrafts, onApply: () => applyBleDrafts(), onApplyAndSave: () => applyBleDrafts(true), onDraftChange: updateBleDraft, onSave: saveBle,
                       onRefresh: refreshBleSettings, canRefresh: !bleDemo, unsaved: bleUnsaved,
                       needsRefresh: bleNeedsRefresh, error: bleSettingsError
                     }}
@@ -718,11 +780,13 @@ export function AppShell() {
               </>
             )}
           </div>
-
         </div>
+
+        <ProjectFooter className="mobile-footer" />
 
         <div className="activity-panel-outer">
           <ActivityLog
+            failure={failure && { ...failure, onRetry: failure.retry && canRetryFlash ? () => runFlash(failure.retry!) : undefined }}
             logs={logs}
             onClear={() => setLogs([])}
             onOpenChange={setActivityOpen}
@@ -733,6 +797,19 @@ export function AppShell() {
           />
         </div>
       </div>
+
+      {confirmingDisconnect ? (
+        <ConfirmDialog
+          cancelLabel="Stay connected"
+          confirmLabel="Disconnect anyway"
+          message={stagedCount
+            ? `${stagedCount === 1 ? "1 setting change has" : `${stagedCount} setting changes have`} not been applied and will be discarded.${bleUnsaved ? " Changes you applied but did not save to flash will be lost when the iron restarts." : ""}`
+            : "The changes you applied are not saved to flash. They will be lost when the iron restarts."}
+          onCancel={() => setConfirmingDisconnect(false)}
+          onConfirm={() => { setConfirmingDisconnect(false); void disconnectTarget(); }}
+          title="Disconnect without saving?"
+        />
+      ) : null}
     </div>
   );
 }

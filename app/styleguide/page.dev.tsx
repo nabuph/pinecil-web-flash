@@ -221,8 +221,8 @@ export default function StyleGuidePage() {
 
           <Row label="Foreground">
             <Swatch token="--fg"         label="fg"        hex="#ededed / #0a0a0a" />
-            <Swatch token="--fg-muted"   label="fg-muted"  hex="#a1a1a1 / #737373" />
-            <Swatch token="--fg-subtle"  label="fg-subtle" hex="#666666 / #a1a1a1" />
+            <Swatch token="--fg-muted"   label="fg-muted"  hex="#a1a1a1 / #5c5c5c" />
+            <Swatch token="--fg-subtle"  label="fg-subtle" hex="#939393 / #666666" />
           </Row>
 
           <Row label="Borders">
@@ -236,13 +236,13 @@ export default function StyleGuidePage() {
           </Row>
 
           <Row label="Status">
-            <Swatch token="--success"     label="success"     hex="#22c55e / #16a34a" />
+            <Swatch token="--success"     label="success"     hex="#22c55e / #147a3a" />
             <Swatch token="--success-dim" label="success-dim" hex="rgba green 12%" />
-            <Swatch token="--warning"     label="warning"     hex="#f59e0b / #d97706" />
+            <Swatch token="--warning"     label="warning"     hex="#f59e0b / #a34a07" />
             <Swatch token="--warning-dim" label="warning-dim" hex="rgba amber 12%" />
-            <Swatch token="--danger"      label="danger"      hex="#ef4444 / #dc2626" />
+            <Swatch token="--danger"      label="danger"      hex="#ef4444 / #c81e1e" />
             <Swatch token="--danger-dim"  label="danger-dim"  hex="rgba red 12%" />
-            <Swatch token="--info"        label="info"        hex="#60a5fa / #2563eb" />
+            <Swatch token="--info"        label="info"        hex="#60a5fa / #1d4ed8" />
             <Swatch token="--info-dim"    label="info-dim"    hex="rgba blue 12%" />
           </Row>
         </Section>

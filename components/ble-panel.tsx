@@ -735,6 +735,7 @@ export function BleSettingsPanel({
   busy,
   drafts,
   onApply,
+  onApplyAndSave,
   onDraftChange,
   onSave,
   onRefresh,
@@ -747,6 +748,7 @@ export function BleSettingsPanel({
   busy: boolean;
   drafts: BleSettingDraft[];
   onApply(): void;
+  onApplyAndSave(): void;
   onDraftChange(setting: BleSettingDraft, value: number): void;
   onSave(): void;
   onRefresh?(): void;
@@ -780,7 +782,7 @@ export function BleSettingsPanel({
       <div className="section-heading">
         <div className="section-heading-text">
           <h2>Settings</h2>
-          <p>Stage runtime setting changes, apply them to the iron, then save to flash when they should survive reboot.</p>
+          <p>Apply changes to try them until the iron restarts, or apply and save to keep them.</p>
         </div>
       </div>
 
@@ -827,9 +829,10 @@ export function BleSettingsPanel({
         ))}
       </div>
 
-      <div className="flash-action-bar">
+      <div className="flash-action-bar settings-action-bar" data-pending={dirtyCount > 0 || unsaved || needsRefresh}>
+        {error ? <p className="callout callout-warning" role="alert">{error}</p> : null}
         <p className="settings-save-status" role="status">
-          {needsRefresh ? "Refresh settings to resolve an uncertain write." : dirtyCount ? `${dirtyCount} change(s) staged. Apply before saving.` : unsaved ? "Changes applied. Save to keep them after reboot." : "No pending changes."}
+          {needsRefresh ? "Refresh settings to resolve an uncertain write." : dirtyCount ? `${dirtyCount === 1 ? "1 change" : `${dirtyCount} changes`} not applied yet.` : unsaved ? "Changes applied. Save to keep them after reboot." : "No pending changes."}
         </p>
         {canRefresh ? <button className="btn" disabled={busy} onClick={onRefresh} type="button">Refresh settings</button> : null}
         <button
@@ -844,15 +847,14 @@ export function BleSettingsPanel({
         </button>
         <button
           className="btn btn-primary"
-          disabled={busy || !snapshot || snapshot.readOnly || !unsaved || dirtyCount > 0 || needsRefresh}
-          onClick={onSave}
-          title="Persist the current runtime settings to the iron's flash memory so they survive a reboot."
+          disabled={busy || !snapshot || snapshot.readOnly || !(unsaved || dirtyCount) || needsRefresh}
+          onClick={dirtyCount ? onApplyAndSave : onSave}
+          title="Store the settings in the iron's flash memory so they survive a reboot."
           type="button"
         >
-          <Save size={14} /> Save to flash
+          <Save size={14} /> {dirtyCount ? "Apply and save" : "Save to flash"}
         </button>
       </div>
-      {error ? <p className="callout callout-warning" role="alert">{error}</p> : null}
     </div>
   );
 }
